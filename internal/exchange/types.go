@@ -86,5 +86,11 @@ type OrderAck struct {
 	Status    string
 	FilledQty string
 	AvgPrice  string
-	Message   string
+	Message   string // action: open | increase | reduce | close
+	// Paper fill extras (empty on live venues that do not report them yet).
+	Side         Side
+	Symbol       Symbol
+	Fee          string // USDT fee on this fill
+	RealizedPnL  string // signed USDT realized PnL (0 on open/increase)
+	StrategyID   string
 }

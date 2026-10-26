@@ -324,12 +324,17 @@ func (e *Engine) recordFill(req exchange.OrderRequest, qty, price, notional, fee
 
 func ackFromFill(f Fill) exchange.OrderAck {
 	return exchange.OrderAck{
-		ClientID:  f.ClientID,
-		OrderID:   f.ID,
-		Status:    "filled",
-		FilledQty: f.Qty,
-		AvgPrice:  f.Price,
-		Message:   f.Action,
+		ClientID:    f.ClientID,
+		OrderID:     f.ID,
+		Status:      "filled",
+		FilledQty:   f.Qty,
+		AvgPrice:    f.Price,
+		Message:     f.Action,
+		Side:        f.Side,
+		Symbol:      f.Symbol,
+		Fee:         f.Fee,
+		RealizedPnL: f.Realized,
+		StrategyID:  f.StrategyID,
 	}
 }
 

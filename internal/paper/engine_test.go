@@ -38,10 +38,20 @@ func TestOpenCloseRoundTrip(t *testing.T) {
 		t.Fatalf("position after open: ok=%v qty=%v", ok, pos.Qty)
 	}
 
+	if ack.RealizedPnL == "" {
+		t.Fatal("open ack missing RealizedPnL")
+	}
+	if ack.Fee == "" {
+		t.Fatal("open ack missing Fee")
+	}
+	if ack.Message != "open" {
+		t.Fatalf("open action=%s", ack.Message)
+	}
+
 	marks.Set("BTCUSDT", decimal.NewFromInt(100100))
 	eng.UpdateMark("BTCUSDT", decimal.NewFromInt(100100))
 
-	_, err = eng.Place(exchange.OrderRequest{
+	ack2, err := eng.Place(exchange.OrderRequest{
 		Symbol:     "BTCUSDT",
 		Side:       exchange.SideSell,
 		Type:       exchange.OrderTypeMarket,
@@ -50,6 +60,19 @@ func TestOpenCloseRoundTrip(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("close: %v", err)
+	}
+	if ack2.Message != "close" {
+		t.Fatalf("close action=%s", ack2.Message)
+	}
+	if ack2.RealizedPnL == "" {
+		t.Fatal("close ack missing RealizedPnL")
+	}
+	pnl, err := decimal.NewFromString(ack2.RealizedPnL)
+	if err != nil {
+		t.Fatalf("parse realized: %v", err)
+	}
+	if pnl.IsZero() {
+		t.Fatalf("expected non-zero realized on close, got %s", ack2.RealizedPnL)
 	}
 	if _, ok := eng.Account().Position("BTCUSDT"); ok {
 		t.Fatal("expected no position after close")
