@@ -22,7 +22,7 @@ func TestGenerateWritesArtifacts(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
 	day := time.Date(2026, 10, 26, 12, 0, 0, 0, loc)
 	fill := paper.Fill{
-		ID: "t1", Symbol: "BTCUSDT", Side: exchange.SideSell, Action: "close",
+		ID: "t1", StrategyID: "ma_crossover", Symbol: "BTCUSDT", Side: exchange.SideSell, Action: "close",
 		Qty: "0.001", Price: "100", Fee: "0.01", Slippage: "0.01",
 		Realized: "1.00", Time: day,
 	}

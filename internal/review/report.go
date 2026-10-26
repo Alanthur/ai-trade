@@ -62,11 +62,11 @@ func Generate(opts Options) (Result, error) {
 		opts.Date = time.Now().In(opts.Loc)
 	}
 
-	fills, err := paper.LoadFills(paper.DefaultFillsPath(opts.PaperDir))
+	fills, err := paper.LoadAllFills(opts.PaperDir)
 	if err != nil {
 		return Result{}, err
 	}
-	equity, err := paper.LoadEquityRecords(paper.DefaultEquityPath(opts.PaperDir))
+	equity, err := paper.LoadAllEquityRecords(opts.PaperDir)
 	if err != nil {
 		return Result{}, err
 	}
@@ -178,6 +178,17 @@ func writeMarkdown(path string, rep Report) error {
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "> %s\n\n", m.AccuracyClaim)
 
+	if len(m.ByStrategy) > 0 {
+		b.WriteString("## 按策略（同日对比）\n\n")
+		b.WriteString("| 策略 | 成交 | 平/减 | 胜/负 | 胜率 | 已实现 PnL | 手续费 |\n")
+		b.WriteString("|------|------|-------|-------|------|------------|--------|\n")
+		for _, s := range m.ByStrategy {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d/%d | %s | %s | %s |\n",
+				s.StrategyID, s.FillCount, s.ClosedTrades, s.Wins, s.Losses, s.WinRate, s.RealizedPnL, s.Fees)
+		}
+		b.WriteString("\n")
+	}
+
 	if len(m.BySymbol) > 0 {
 		b.WriteString("## 按品种\n\n")
 		b.WriteString("| 品种 | 成交 | 平/减 | 胜 | 已实现 PnL | 手续费 |\n")
@@ -206,12 +217,16 @@ func writeMarkdown(path string, rep Report) error {
 	if len(rep.Fills) == 0 {
 		b.WriteString("_无成交_\n\n")
 	} else {
-		b.WriteString("| 时间 | 品种 | 方向 | 动作 | 数量 | 价格 | 手续费 | 已实现 |\n")
-		b.WriteString("|------|------|------|------|------|------|--------|--------|\n")
+		b.WriteString("| 时间 | 策略 | 品种 | 方向 | 动作 | 数量 | 价格 | 手续费 | 已实现 |\n")
+		b.WriteString("|------|------|------|------|------|------|------|--------|--------|\n")
 		for _, f := range rep.Fills {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+			sid := f.StrategyID
+			if sid == "" {
+				sid = "—"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n",
 				f.Time.In(rep.Metrics.DayStart.Location()).Format("15:04:05"),
-				f.Symbol, f.Side, f.Action, f.Qty, f.Price, f.Fee, f.Realized)
+				sid, f.Symbol, f.Side, f.Action, f.Qty, f.Price, f.Fee, f.Realized)
 		}
 		b.WriteString("\n")
 	}

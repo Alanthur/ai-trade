@@ -27,8 +27,10 @@ const MetricDefinitions = `
 | 最大回撤 (日内) | 当日权益曲线相对当日峰值的最大回撤百分比 |
 | 期末权益 | 当日最后一条权益快照的 equity；若无则用最新 latest_equity |
 | 开仓快照 | 期末权益快照中的持仓列表 |
+| 按策略 (by_strategy) | 按 fill.strategy_id 拆分的成交/胜率/已实现 PnL/手续费，便于同日对比 |
 
 说明：高胜率低盈亏比仍可能亏钱；费用与滑点已计入 realized。**不要把胜率当作「准确率 ≥ 90%」**。
+一期「高频纸交易」= 短持仓 WS mark/aggTrade/1m 模拟，**不是**交易所托管级超低延迟 HFT。
 `
 
 // SymbolPnL is realized PnL and fees broken down by symbol.
@@ -39,6 +41,18 @@ type SymbolPnL struct {
 	FillCount    int    `json:"fill_count"`
 	ClosedTrades int    `json:"closed_trades"`
 	Wins         int    `json:"wins"`
+}
+
+// StrategyPnL is realized PnL / fees / win rate broken down by strategy_id.
+type StrategyPnL struct {
+	StrategyID   string `json:"strategy_id"`
+	RealizedPnL  string `json:"realized_pnl"`
+	Fees         string `json:"fees"`
+	FillCount    int    `json:"fill_count"`
+	ClosedTrades int    `json:"closed_trades"`
+	Wins         int    `json:"wins"`
+	Losses       int    `json:"losses"`
+	WinRate      string `json:"win_rate"`
 }
 
 // DailyMetrics is the Phase-1 end-of-day aggregate.
@@ -64,10 +78,11 @@ type DailyMetrics struct {
 	EndBalance      string              `json:"end_balance,omitempty"`
 	EndUnrealized   string              `json:"end_unrealized_pnl,omitempty"`
 	PeakEquityDay   string              `json:"peak_equity_day,omitempty"`
-	BySymbol        []SymbolPnL         `json:"by_symbol"`
+	BySymbol        []SymbolPnL          `json:"by_symbol"`
+	ByStrategy      []StrategyPnL        `json:"by_strategy,omitempty"`
 	OpenPositions   []paper.PositionView `json:"open_positions"`
-	EquityPoints    int                 `json:"equity_snapshot_count"`
-	AccuracyClaim   string              `json:"accuracy_claim"` // always an honest disclaimer
+	EquityPoints    int                  `json:"equity_snapshot_count"`
+	AccuracyClaim   string               `json:"accuracy_claim"` // always an honest disclaimer
 }
 
 // Input is the raw ledger data for one computation.
@@ -105,6 +120,7 @@ func Compute(in Input) DailyMetrics {
 		AccuracyClaim: "一期不宣称准确率≥90%；本报告胜率仅为已平仓盈亏占比，样本不足时无统计意义。",
 		OpenPositions: []paper.PositionView{},
 		BySymbol:      []SymbolPnL{},
+		ByStrategy:    []StrategyPnL{},
 	}
 
 	type agg struct {
@@ -113,8 +129,10 @@ func Compute(in Input) DailyMetrics {
 		fills    int
 		closed   int
 		wins     int
+		losses   int
 	}
 	bySym := map[string]*agg{}
+	byStrat := map[string]*agg{}
 
 	realizedTotal := decimal.Zero
 	feesTotal := decimal.Zero
@@ -139,21 +157,38 @@ func Compute(in Input) DailyMetrics {
 		a.fills++
 		a.fees = a.fees.Add(fee)
 
+		sid := f.StrategyID
+		if sid == "" {
+			sid = "(untagged)"
+		}
+		sa := byStrat[sid]
+		if sa == nil {
+			sa = &agg{}
+			byStrat[sid] = sa
+		}
+		sa.fills++
+		sa.fees = sa.fees.Add(fee)
+
 		switch f.Action {
 		case "open", "increase":
 			m.OpenFillCount++
 		case "reduce", "close":
 			m.ClosedTradeCount++
 			a.closed++
+			sa.closed++
 			r := parseDec(f.Realized)
 			realizedTotal = realizedTotal.Add(r)
 			a.realized = a.realized.Add(r)
+			sa.realized = sa.realized.Add(r)
 			switch {
 			case r.GreaterThan(decimal.Zero):
 				m.WinCount++
 				a.wins++
+				sa.wins++
 			case r.LessThan(decimal.Zero):
 				m.LossCount++
+				a.losses++
+				sa.losses++
 			default:
 				m.BreakevenCount++
 			}
@@ -184,6 +219,30 @@ func Compute(in Input) DailyMetrics {
 			FillCount:    a.fills,
 			ClosedTrades: a.closed,
 			Wins:         a.wins,
+		})
+	}
+
+	sids := make([]string, 0, len(byStrat))
+	for s := range byStrat {
+		sids = append(sids, s)
+	}
+	sort.Strings(sids)
+	for _, s := range sids {
+		a := byStrat[s]
+		wr := "n/a"
+		if a.closed > 0 {
+			wr = decimal.NewFromInt(int64(a.wins)).
+				Div(decimal.NewFromInt(int64(a.closed))).StringFixed(4)
+		}
+		m.ByStrategy = append(m.ByStrategy, StrategyPnL{
+			StrategyID:   s,
+			RealizedPnL:  a.realized.StringFixed(8),
+			Fees:         a.fees.StringFixed(8),
+			FillCount:    a.fills,
+			ClosedTrades: a.closed,
+			Wins:         a.wins,
+			Losses:       a.losses,
+			WinRate:      wr,
 		})
 	}
 

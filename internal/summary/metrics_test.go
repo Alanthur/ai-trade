@@ -14,17 +14,17 @@ func TestComputeWinRateAndFees(t *testing.T) {
 
 	fills := []paper.Fill{
 		{
-			Symbol: "BTCUSDT", Side: exchange.SideBuy, Action: "open",
+			StrategyID: "ma_crossover", Symbol: "BTCUSDT", Side: exchange.SideBuy, Action: "open",
 			Fee: "0.10", Slippage: "0.01", Realized: "0",
 			Time: time.Date(2026, 10, 26, 10, 0, 0, 0, loc),
 		},
 		{
-			Symbol: "BTCUSDT", Side: exchange.SideSell, Action: "close",
+			StrategyID: "ma_crossover", Symbol: "BTCUSDT", Side: exchange.SideSell, Action: "close",
 			Fee: "0.10", Slippage: "0.01", Realized: "1.50",
 			Time: time.Date(2026, 10, 26, 11, 0, 0, 0, loc),
 		},
 		{
-			Symbol: "ETHUSDT", Side: exchange.SideSell, Action: "close",
+			StrategyID: "tick_momentum", Symbol: "ETHUSDT", Side: exchange.SideSell, Action: "close",
 			Fee: "0.05", Slippage: "0.02", Realized: "-0.50",
 			Time: time.Date(2026, 10, 26, 12, 0, 0, 0, loc),
 		},
@@ -66,6 +66,9 @@ func TestComputeWinRateAndFees(t *testing.T) {
 	}
 	if len(m.OpenPositions) != 1 || m.OpenPositions[0].Symbol != "ETHUSDT" {
 		t.Fatalf("open positions: %+v", m.OpenPositions)
+	}
+	if len(m.ByStrategy) != 2 {
+		t.Fatalf("by_strategy=%d want 2: %+v", len(m.ByStrategy), m.ByStrategy)
 	}
 }
 

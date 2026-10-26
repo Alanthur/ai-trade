@@ -37,14 +37,24 @@ type Options struct {
 	ReviewNow bool
 	// SmokeSchedule fires the scheduler path once without waiting until ReviewAt.
 	SmokeSchedule bool
-	// SmokeAutoTrade waits for a live mark then forces one MA crossover paper order path and exits.
+	// SmokeAutoTrade waits for a live mark then forces multi-strategy paper order paths and exits.
 	SmokeAutoTrade bool
 	// StrategyNotes / CompareNotes optional review placeholders.
 	StrategyNotes string
 	CompareNotes  string
 }
 
-// App is the single in-process runtime: market feed + strategy + paper + review scheduler.
+// book is one strategy + its isolated paper engine/store.
+type book struct {
+	id     string
+	cfg    config.StrategyConfig
+	strat  strategy.Strategy
+	engine *paper.Engine
+	router *paper.Router
+	store  *paper.JSONStore
+}
+
+// App is the single in-process runtime: market feed + strategies + paper + review scheduler.
 type App struct {
 	opts   Options
 	log    *slog.Logger
@@ -52,14 +62,13 @@ type App struct {
 	feed   *binance.Feed
 	cache  *market.Cache
 	quotes *market.FileStore
-	engine *paper.Engine
-	router *paper.Router
-	store  *paper.JSONStore
-	strat  strategy.Strategy
+	books  []*book
+	pool   *risk.PoolGuard
 	loc    *time.Location
 
 	markCount  atomic.Int64
 	klineCount atomic.Int64
+	tickCount  atomic.Int64
 	orderCount atomic.Int64
 }
 
@@ -76,34 +85,53 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	paperDir := resolvePath(cfg.Daemon.PaperDir)
-	store, err := paper.NewJSONStore(paperDir)
-	if err != nil {
-		return nil, fmt.Errorf("paper store: %w", err)
+	paperRoot := resolvePath(cfg.Daemon.PaperDir)
+	if err := os.MkdirAll(paperRoot, 0o755); err != nil {
+		return nil, fmt.Errorf("paper root: %w", err)
 	}
 
-	guard := risk.NewGuard(risk.Config{
+	pool := risk.NewPoolGuard(risk.Config{
 		MaxDrawdownPct:  decimal.NewFromFloat(cfg.Risk.MaxDrawdownPct),
 		MaxLeverage:     cfg.Paper.MaxLeverage,
 		WarnDrawdownPct: decimal.NewFromFloat(cfg.Risk.WarnDrawdownPct),
 	})
 
 	cache := market.NewCache()
-	engine := paper.NewEngine(paper.EngineConfig{
-		InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
-		Fees: paper.FeeConfig{
-			TakerRate:   decimal.NewFromFloat(cfg.Paper.TakerFeeRate),
-			SlippageBPS: decimal.NewFromFloat(cfg.Paper.SlippageBPS),
-		},
-		Marks:       paper.CacheMarks{Cache: cache},
-		Risk:        guard,
-		Store:       store,
-		MaxLeverage: cfg.Paper.MaxLeverage,
-	})
-
-	strat, err := strategy.NewFromConfig(cfg.Strategy)
+	strats, stratCfgs, err := strategy.NewAllFromConfig(cfg)
 	if err != nil {
 		return nil, err
+	}
+
+	books := make([]*book, 0, len(strats))
+	for i, s := range strats {
+		sc := stratCfgs[i]
+		id := s.Name()
+		bookDir := paper.StrategyBookDir(paperRoot, id)
+		store, err := paper.NewJSONStore(bookDir)
+		if err != nil {
+			return nil, fmt.Errorf("paper store %s: %w", id, err)
+		}
+		engine := paper.NewEngine(paper.EngineConfig{
+			InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
+			Fees: paper.FeeConfig{
+				TakerRate:   decimal.NewFromFloat(cfg.Paper.TakerFeeRate),
+				SlippageBPS: decimal.NewFromFloat(cfg.Paper.SlippageBPS),
+			},
+			Marks:       paper.CacheMarks{Cache: cache},
+			Risk:        pool,
+			Store:       store,
+			MaxLeverage: cfg.Paper.MaxLeverage,
+			StrategyID:  id,
+		})
+		pool.Add(id, engine.Account())
+		books = append(books, &book{
+			id:     id,
+			cfg:    sc,
+			strat:  s,
+			engine: engine,
+			router: paper.NewRouter(engine),
+			store:  store,
+		})
 	}
 
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
@@ -115,12 +143,18 @@ func New(opts Options) (*App, error) {
 		feed:   feed,
 		cache:  cache,
 		quotes: market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
-		engine: engine,
-		router: paper.NewRouter(engine),
-		store:  store,
-		strat:  strat,
+		books:  books,
+		pool:   pool,
 		loc:    loc,
 	}, nil
+}
+
+func (a *App) strategyNames() string {
+	names := make([]string, 0, len(a.books))
+	for _, b := range a.books {
+		names = append(names, b.id)
+	}
+	return strings.Join(names, ",")
 }
 
 // Run starts market subscriptions, strategy routing, and the review scheduler until ctx ends.
@@ -139,15 +173,17 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	fmt.Printf("ai-trade daemon %s\n", config.Version)
-	fmt.Printf("market=%s symbols=%s strategy=%s auto_trade=%v review_at=%s tz=%s\n",
-		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strat.Name(),
+	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
+		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
 		a.cfg.Daemon.AutoTradeEnabled(), a.cfg.Daemon.ReviewAt, a.cfg.Timezone.DayCut)
-	fmt.Printf("paper_dir=%s reviews=%s quotes=%s equity=%.0f USDT\n",
-		a.store.Dir(), resolvePath(a.cfg.Daemon.ReviewsDir), a.quotes.Path(), a.cfg.Paper.InitialEquityUSDT)
+	fmt.Printf("paper_dir=%s reviews=%s quotes=%s equity_per_book=%.0f USDT (global DD=%g%%)\n",
+		resolvePath(a.cfg.Daemon.PaperDir), resolvePath(a.cfg.Daemon.ReviewsDir), a.quotes.Path(),
+		a.cfg.Paper.InitialEquityUSDT, a.cfg.Risk.MaxDrawdownPct)
 
 	marks := make(chan exchange.MarkPrice, 256)
 	klines := make(chan exchange.Kline, 256)
-	errCh := make(chan error, 4)
+	ticks := make(chan exchange.Tick, 1024)
+	errCh := make(chan error, 6)
 
 	var wg sync.WaitGroup
 	wg.Add(1)
@@ -159,6 +195,11 @@ func (a *App) Run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		a.consumeKlines(ctx, klines)
+	}()
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.consumeTicks(ctx, ticks)
 	}()
 
 	persistEvery := time.Duration(a.cfg.Daemon.PersistQuotesEverySec) * time.Second
@@ -179,6 +220,11 @@ func (a *App) Run(ctx context.Context) error {
 	go func() {
 		if err := a.feed.SubscribeKline(ctx, symbols, exchange.Interval1m, klines); err != nil && ctx.Err() == nil {
 			errCh <- fmt.Errorf("kline: %w", err)
+		}
+	}()
+	go func() {
+		if err := a.feed.SubscribeTick(ctx, symbols, ticks); err != nil && ctx.Err() == nil {
+			errCh <- fmt.Errorf("aggTrade: %w", err)
 		}
 	}()
 
@@ -222,10 +268,13 @@ func (a *App) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		_ = a.quotes.WriteSnapshot(a.cache.Snapshot())
-		_ = a.store.WriteLatestEquity(a.engine.Account().Snapshot())
+		for _, b := range a.books {
+			_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+		}
 		a.log.Info("daemon stopped",
 			"marks", a.markCount.Load(),
 			"klines", a.klineCount.Load(),
+			"ticks", a.tickCount.Load(),
 			"orders", a.orderCount.Load(),
 			"reason", ctx.Err())
 		wg.Wait()
@@ -246,15 +295,19 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 			}
 			a.cache.UpdateMark(m)
 			if d, err := decimal.NewFromString(m.Price); err == nil {
-				a.engine.UpdateMark(m.Symbol, d)
+				for _, b := range a.books {
+					b.engine.UpdateMark(m.Symbol, d)
+				}
 			}
 			n := a.markCount.Add(1)
 			if n <= 4 || n%100 == 0 {
 				a.log.Info("mark", "symbol", m.Symbol, "price", m.Price, "n", n)
 			}
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
-				sigs, err := a.strat.OnMark(ctx, m)
-				a.applySignals(ctx, sigs, err)
+				for _, b := range a.books {
+					sigs, err := b.strat.OnMark(ctx, m)
+					a.applySignals(ctx, b, sigs, err)
+				}
 			}
 		}
 	}
@@ -275,8 +328,34 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 				a.log.Info("kline", "symbol", k.Symbol, "close", k.Close, "closed", k.Closed, "n", n)
 			}
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade && k.Closed {
-				sigs, err := a.strat.OnKline(ctx, k)
-				a.applySignals(ctx, sigs, err)
+				for _, b := range a.books {
+					sigs, err := b.strat.OnKline(ctx, k)
+					a.applySignals(ctx, b, sigs, err)
+				}
+			}
+		}
+	}
+}
+
+func (a *App) consumeTicks(ctx context.Context, ticks <-chan exchange.Tick) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case t, ok := <-ticks:
+			if !ok {
+				return
+			}
+			a.cache.UpdateTick(t)
+			n := a.tickCount.Add(1)
+			if n <= 4 || n%500 == 0 {
+				a.log.Info("tick", "symbol", t.Symbol, "price", t.Price, "n", n)
+			}
+			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
+				for _, b := range a.books {
+					sigs, err := b.strat.OnTick(ctx, t)
+					a.applySignals(ctx, b, sigs, err)
+				}
 			}
 		}
 	}
@@ -293,72 +372,74 @@ func (a *App) persistLoop(ctx context.Context, every time.Duration) {
 			if err := a.quotes.WriteSnapshot(a.cache.Snapshot()); err != nil {
 				a.log.Warn("persist quotes", "err", err)
 			}
-			_ = a.store.WriteLatestEquity(a.engine.Account().Snapshot())
+			for _, b := range a.books {
+				_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+			}
 		}
 	}
 }
 
-func (a *App) applySignals(ctx context.Context, sigs []strategy.Signal, err error) {
+func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal, err error) {
 	if err != nil {
-		a.log.Warn("strategy error", "err", err)
+		a.log.Warn("strategy error", "strategy", b.id, "err", err)
 		return
 	}
 	for _, sig := range sigs {
-		if err := a.executeSignal(ctx, sig); err != nil {
-			a.log.Warn("signal rejected", "reason", sig.Reason, "err", err)
+		if err := a.executeSignal(ctx, b, sig); err != nil {
+			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 		}
 	}
 }
 
-func (a *App) executeSignal(ctx context.Context, sig strategy.Signal) error {
+func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) error {
 	sym := sig.Symbol
 	wantLong := sig.Side == exchange.SideBuy
-	pos, hasPos := a.engine.Account().Position(sym)
+	pos, hasPos := b.engine.Account().Position(sym)
 
-	// Close opposite position first (paper engine does not flip in one order).
 	if hasPos {
 		isLong := pos.Side == paper.PosLong
 		if (wantLong && isLong) || (!wantLong && !isLong) {
-			a.log.Info("signal ignored (already in direction)", "symbol", sym, "side", sig.Side, "reason", sig.Reason)
+			a.log.Info("signal ignored (already in direction)",
+				"strategy", b.id, "symbol", sym, "side", sig.Side, "reason", sig.Reason)
 			return nil
 		}
 		closeSide := exchange.SideSell
 		if !isLong {
 			closeSide = exchange.SideBuy
 		}
-		ack, err := a.router.Place(ctx, exchange.OrderRequest{
+		ack, err := b.router.Place(ctx, exchange.OrderRequest{
 			Symbol:     sym,
 			Side:       closeSide,
 			Type:       exchange.OrderTypeMarket,
 			Qty:        pos.Qty.String(),
 			ReduceOnly: true,
-			ClientID:   "strat-close",
+			ClientID:   b.id + "-close",
 		})
 		if err != nil {
 			return fmt.Errorf("close before flip: %w", err)
 		}
 		a.orderCount.Add(1)
-		a.log.Info("paper close", "symbol", sym, "qty", ack.FilledQty, "avg", ack.AvgPrice, "reason", sig.Reason)
+		a.log.Info("paper close", "strategy", b.id, "symbol", sym, "qty", ack.FilledQty, "avg", ack.AvgPrice, "reason", sig.Reason)
 	}
 
 	if sig.ReduceOnly {
 		return nil
 	}
 
-	ack, err := a.router.Place(ctx, exchange.OrderRequest{
+	ack, err := b.router.Place(ctx, exchange.OrderRequest{
 		Symbol:   sym,
 		Side:     sig.Side,
 		Type:     exchange.OrderTypeMarket,
 		Qty:      sig.Qty,
 		Leverage: sig.Leverage,
-		ClientID: "strat-open",
+		ClientID: b.id + "-open",
 	})
 	if err != nil {
 		return err
 	}
 	a.orderCount.Add(1)
 	a.log.Info("paper open",
-		"symbol", sym, "side", sig.Side, "qty", ack.FilledQty, "avg", ack.AvgPrice,
+		"strategy", b.id, "symbol", sym, "side", sig.Side, "qty", ack.FilledQty, "avg", ack.AvgPrice,
 		"lev", sig.Leverage, "reason", sig.Reason)
 	return nil
 }
@@ -368,16 +449,23 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		return err
 	}
 	outDir := resolvePath(a.cfg.Daemon.ReviewsDir)
+	notes := a.opts.StrategyNotes
+	if strings.TrimSpace(notes) == "" {
+		parts := make([]string, 0, len(a.books))
+		for _, b := range a.books {
+			parts = append(parts, fmt.Sprintf("%s(qty=%s lev=%d)", b.id, b.cfg.Qty, b.cfg.Leverage))
+		}
+		notes = "strategies=[" + strings.Join(parts, ", ") + "] short-horizon paper HFT (WS mark/aggTrade/1m)"
+	}
 	res, err := review.Generate(review.Options{
-		PaperDir:               a.store.Dir(),
+		PaperDir:               resolvePath(a.cfg.Daemon.PaperDir),
 		OutDir:                 outDir,
 		Date:                   day,
 		Loc:                    a.loc,
 		DayCut:                 a.cfg.Timezone.DayCut,
-		StrategyParameterNotes: firstNonEmpty(a.opts.StrategyNotes, fmt.Sprintf("strategy=%s qty=%s lev=%d fast=%d slow=%d",
-			a.strat.Name(), a.cfg.Strategy.Qty, a.cfg.Strategy.Leverage, a.cfg.Strategy.FastPeriod, a.cfg.Strategy.SlowPeriod)),
-		RunComparisonNotes: a.opts.CompareNotes,
-		Version:            config.Version,
+		StrategyParameterNotes: notes,
+		RunComparisonNotes:     a.opts.CompareNotes,
+		Version:                config.Version,
 	})
 	if err != nil {
 		return err
@@ -386,20 +474,22 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 	a.log.Info("review written",
 		"day", summary.FormatDate(day, a.loc),
 		"fills", m.FillCount,
+		"strategies", len(m.ByStrategy),
 		"md", res.MDPath,
 		"json", res.JSONPath)
-	fmt.Printf("review day=%s fills=%d wrote %s\n",
-		summary.FormatDate(day, a.loc), m.FillCount, res.MDPath)
+	fmt.Printf("review day=%s fills=%d by_strategy=%d wrote %s\n",
+		summary.FormatDate(day, a.loc), m.FillCount, len(m.ByStrategy), res.MDPath)
 	return nil
 }
 
-// runSmokeAutoTrade waits for a live mark, seeds an MA crossover, and places one paper order via the signal path.
+// runSmokeAutoTrade waits for a live mark, then forces one paper open per strategy book.
 func (a *App) runSmokeAutoTrade(ctx context.Context, sym exchange.Symbol) error {
 	a.log.Info("smoke: waiting for live mark", "symbol", sym)
 	deadline := time.NewTimer(45 * time.Second)
 	defer deadline.Stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
+	var markPrice string
 	for {
 		select {
 		case <-ctx.Done():
@@ -408,43 +498,65 @@ func (a *App) runSmokeAutoTrade(ctx context.Context, sym exchange.Symbol) error 
 			return fmt.Errorf("smoke: timeout waiting for mark on %s", sym)
 		case <-tick.C:
 			if m, ok := a.cache.Mark(sym); ok && m.Price != "" {
+				markPrice = m.Price
 				a.log.Info("smoke: got mark", "symbol", m.Symbol, "price", m.Price)
-				return a.forceCrossoverOrder(ctx, sym, m.Price)
+				goto haveMark
 			}
 		}
 	}
+haveMark:
+	for _, b := range a.books {
+		if err := a.smokeBook(ctx, b, sym, markPrice); err != nil {
+			return fmt.Errorf("smoke %s: %w", b.id, err)
+		}
+	}
+	if a.orderCount.Load() < 1 {
+		return fmt.Errorf("smoke: no paper order placed")
+	}
+	a.log.Info("smoke multi-strategy done",
+		"orders", a.orderCount.Load(),
+		"books", len(a.books),
+		"pool_equity", a.pool.PoolEquity().StringFixed(2))
+	return nil
 }
 
-func (a *App) forceCrossoverOrder(ctx context.Context, sym exchange.Symbol, markPrice string) error {
-	ma, ok := a.strat.(*strategy.MACrossover)
-	if !ok {
-		// Fall back: place a direct long via signal executor with synthetic reason.
-		return a.executeSignal(ctx, strategy.Signal{
+func (a *App) smokeBook(ctx context.Context, b *book, sym exchange.Symbol, markPrice string) error {
+	switch s := b.strat.(type) {
+	case *strategy.MACrossover:
+		return a.forceCrossoverOrder(ctx, b, s, sym, markPrice)
+	case *strategy.TickMomentum:
+		return a.forceTickMomentum(ctx, b, s, sym, markPrice)
+	case *strategy.MeanReversion:
+		return a.forceMeanReversion(ctx, b, s, sym, markPrice)
+	case *strategy.RangeBreakout:
+		return a.forceRangeBreakout(ctx, b, s, sym, markPrice)
+	default:
+		return a.executeSignal(ctx, b, strategy.Signal{
 			Symbol:   sym,
 			Side:     exchange.SideBuy,
-			Qty:      a.cfg.Strategy.Qty,
-			Leverage: a.cfg.Strategy.Leverage,
-			Reason:   "smoke direct open (strategy is not ma_crossover)",
+			Qty:      b.cfg.Qty,
+			Leverage: b.cfg.Leverage,
+			Reason:   "smoke direct open (" + b.id + ")",
 		})
 	}
+}
 
+func (a *App) forceCrossoverOrder(ctx context.Context, b *book, ma *strategy.MACrossover, sym exchange.Symbol, markPrice string) error {
 	px, err := decimal.NewFromString(markPrice)
 	if err != nil {
 		return err
 	}
 	base := px.InexactFloat64()
-	need := a.cfg.Strategy.SlowPeriod
+	need := b.cfg.SlowPeriod
 	if need < 2 {
 		need = 20
 	}
-	// Chronologically declining closes → prevRel = -1 (fast < slow).
 	seed := make([]float64, 0, need)
 	for i := 0; i < need; i++ {
 		seed = append(seed, base*(1.04-0.003*float64(i)))
 	}
 	ma.SeedCloses(sym, seed)
 
-	// Sharp rise → golden cross → buy signal through OnKline → executeSignal.
 	var sigs []strategy.Signal
 	for i := 0; i < 8; i++ {
 		sigs, err = ma.OnKline(ctx, exchange.Kline{
@@ -461,30 +573,124 @@ func (a *App) forceCrossoverOrder(ctx context.Context, sym exchange.Symbol, mark
 		}
 	}
 	if len(sigs) == 0 {
-		a.log.Warn("smoke: no crossover after seed; falling back to direct paper open")
-		return a.executeSignal(ctx, strategy.Signal{
-			Symbol:   sym,
-			Side:     exchange.SideBuy,
-			Qty:      a.cfg.Strategy.Qty,
-			Leverage: a.cfg.Strategy.Leverage,
-			Reason:   "smoke direct open (crossover fallback)",
+		a.log.Warn("smoke: no crossover; direct open", "strategy", b.id)
+		return a.executeSignal(ctx, b, strategy.Signal{
+			Symbol: sym, Side: exchange.SideBuy, Qty: b.cfg.Qty, Leverage: b.cfg.Leverage,
+			Reason: "smoke direct open (crossover fallback)",
 		})
 	}
-	a.applySignals(ctx, sigs, nil)
-	if a.orderCount.Load() < 1 {
-		return fmt.Errorf("smoke: no paper order placed")
-	}
-	snap := a.engine.Account().Snapshot()
-	_ = a.store.WriteLatestEquity(snap)
-	a.log.Info("smoke equity", "equity", snap.Equity, "positions", len(snap.Positions))
+	a.applySignals(ctx, b, sigs, nil)
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
 	return nil
 }
 
-func firstNonEmpty(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
+func (a *App) forceTickMomentum(ctx context.Context, b *book, tm *strategy.TickMomentum, sym exchange.Symbol, markPrice string) error {
+	px, err := decimal.NewFromString(markPrice)
+	if err != nil {
+		return err
 	}
-	return b
+	base := px.InexactFloat64()
+	w := b.cfg.TickWindow
+	if w < 2 {
+		w = 20
+	}
+	seed := make([]float64, w-1)
+	for i := range seed {
+		seed[i] = base
+	}
+	tm.SeedTicks(sym, seed)
+	sigs, err := tm.OnTick(ctx, exchange.Tick{
+		Symbol: sym,
+		Price:  fmt.Sprintf("%.8f", base*1.002), // +20 bps vs flat window
+		Qty:    "0.001",
+	})
+	if err != nil {
+		return err
+	}
+	if len(sigs) == 0 {
+		return a.executeSignal(ctx, b, strategy.Signal{
+			Symbol: sym, Side: exchange.SideBuy, Qty: b.cfg.Qty, Leverage: b.cfg.Leverage,
+			Reason: "smoke direct open (tick_momentum fallback)",
+		})
+	}
+	a.applySignals(ctx, b, sigs, nil)
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+	return nil
+}
+
+func (a *App) forceMeanReversion(ctx context.Context, b *book, mr *strategy.MeanReversion, sym exchange.Symbol, markPrice string) error {
+	px, err := decimal.NewFromString(markPrice)
+	if err != nil {
+		return err
+	}
+	base := px.InexactFloat64()
+	w := b.cfg.MarkWindow
+	if w < 2 {
+		w = 30
+	}
+	seed := make([]float64, w-1)
+	for i := range seed {
+		seed[i] = base
+	}
+	mr.SeedMarks(sym, seed)
+	// Stretch high → short fade
+	sigs, err := mr.OnMark(ctx, exchange.MarkPrice{
+		Symbol: sym,
+		Price:  fmt.Sprintf("%.8f", base*1.003),
+	})
+	if err != nil {
+		return err
+	}
+	if len(sigs) == 0 {
+		return a.executeSignal(ctx, b, strategy.Signal{
+			Symbol: sym, Side: exchange.SideSell, Qty: b.cfg.Qty, Leverage: b.cfg.Leverage,
+			Reason: "smoke direct open (mean_reversion fallback)",
+		})
+	}
+	a.applySignals(ctx, b, sigs, nil)
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+	return nil
+}
+
+func (a *App) forceRangeBreakout(ctx context.Context, b *book, rb *strategy.RangeBreakout, sym exchange.Symbol, markPrice string) error {
+	px, err := decimal.NewFromString(markPrice)
+	if err != nil {
+		return err
+	}
+	base := px.InexactFloat64()
+	n := b.cfg.RangeBars
+	if n < 2 {
+		n = 15
+	}
+	highs := make([]float64, n)
+	lows := make([]float64, n)
+	closes := make([]float64, n)
+	for i := 0; i < n; i++ {
+		highs[i] = base * 1.001
+		lows[i] = base * 0.999
+		closes[i] = base
+	}
+	rb.SeedBars(sym, highs, lows, closes)
+	sigs, err := rb.OnKline(ctx, exchange.Kline{
+		Symbol:   sym,
+		Interval: exchange.Interval1m,
+		High:     fmt.Sprintf("%.8f", base*1.01),
+		Low:      fmt.Sprintf("%.8f", base),
+		Close:    fmt.Sprintf("%.8f", base*1.008),
+		Closed:   true,
+	})
+	if err != nil {
+		return err
+	}
+	if len(sigs) == 0 {
+		return a.executeSignal(ctx, b, strategy.Signal{
+			Symbol: sym, Side: exchange.SideBuy, Qty: b.cfg.Qty, Leverage: b.cfg.Leverage,
+			Reason: "smoke direct open (range_breakout fallback)",
+		})
+	}
+	a.applySignals(ctx, b, sigs, nil)
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+	return nil
 }
 
 func resolvePath(path string) string {
