@@ -22,7 +22,8 @@ go run ./cmd/aitrade -review-now
 # 调度冒烟：走一遍「昨天复盘」路径后退出（不等 01:00）
 go run ./cmd/aitrade -smoke-schedule
 
-# 端到端冒烟：等活行情 mark → 每个启用策略各走一条纸交易路径 → 写昨天复盘 → 退出
+# 端到端冒烟：等活行情 mark → 每策略开+平纸单 → 写昨天复盘 → 退出
+# stderr 打印加粗彩色 TRADE 行（开仓亮白；平仓挣钱红 / 亏损绿）；含 realized_pnl（USDT）
 go run ./cmd/aitrade -smoke
 
 # 信号冒烟：拉一次新闻 + Polymarket + steering（HTTP 失败则用静态夹具）并写入 data/signals/
@@ -36,6 +37,24 @@ go run ./cmd/aitrade -smoke-signals
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
 4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）
 5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
+
+### 成交控制台日志（纸交易）
+
+每次纸成交在 **stderr** 打一行专用 `TRADE`（整行着色，不埋在 slog 属性里）：
+
+```text
+TRADE open  ma_crossover BTCUSDT buy qty=0.001 price=95000.12 realized_pnl=0.00000000 USDT fee=0.03800005
+TRADE close ma_crossover BTCUSDT sell qty=0.001 price=95120.40 realized_pnl=+0.08200000 USDT fee=0.03804816
+TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.15000000 USDT fee=0.01360480
+```
+
+配色（A 股习惯；Windows 控制台会启用 VT / ANSI，非 TTY 则纯文本）：
+
+| 动作 | 颜色 |
+|------|------|
+| 开仓 / 加仓 (`open` / `increase`) | 加粗亮白 |
+| 平仓 / 减仓且 `realized_pnl > 0`（挣钱） | 加粗红 |
+| 平仓 / 减仓且 `realized_pnl < 0`（亏损） | 加粗绿 |
 
 `cmd/ingest`、`cmd/paper`、`cmd/viewer`、`cmd/review` 仍可用作调试薄工具，**日常请只用 `cmd/aitrade`**。
 
