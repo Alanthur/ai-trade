@@ -25,6 +25,8 @@ type Report struct {
 	// RunComparisonNotes is a hook for comparing this run vs another (manual for now).
 	RunComparisonNotes string `json:"run_comparison_notes,omitempty"`
 	Version            string `json:"version,omitempty"`
+	// SignalsNotes summarizes news/Polymarket steering snapshots that influenced the day.
+	SignalsNotes string `json:"signals_notes,omitempty"`
 }
 
 // Options controls report generation.
@@ -38,6 +40,8 @@ type Options struct {
 	StrategyParameterNotes string
 	RunComparisonNotes     string
 	Version                string
+	// SignalsDir is data/signals; when set, load that day's news/poly/steering JSONL into the report.
+	SignalsDir string
 }
 
 // Result paths written to disk.
@@ -92,6 +96,8 @@ func Generate(opts Options) (Result, error) {
 		DayCut: opts.DayCut,
 	})
 
+	sigNotes := buildSignalsNotes(opts.SignalsDir, opts.Date, opts.Loc)
+
 	rep := Report{
 		GeneratedAt:            time.Now(),
 		SourceDir:              opts.PaperDir,
@@ -101,6 +107,7 @@ func Generate(opts Options) (Result, error) {
 		StrategyParameterNotes: opts.StrategyParameterNotes,
 		RunComparisonNotes:     opts.RunComparisonNotes,
 		Version:                opts.Version,
+		SignalsNotes:           sigNotes,
 	}
 
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
@@ -256,6 +263,15 @@ func writeMarkdown(path string, rep Report) error {
 	} else {
 		b.WriteString(rep.RunComparisonNotes)
 		b.WriteString("\n\n")
+	}
+
+	b.WriteString("## 新闻 / Polymarket 转向快照\n\n")
+	b.WriteString("当日影响策略权重与 `poly_news` 纸单的信号摘要（延迟与噪声较大，仅供纸交易复盘）。\n\n")
+	if strings.TrimSpace(rep.SignalsNotes) == "" {
+		b.WriteString("_当日无 `data/signals` 快照（未启用 signals 或尚未轮询）。_\n\n")
+	} else {
+		b.WriteString(rep.SignalsNotes)
+		b.WriteString("\n")
 	}
 
 	tmp := path + ".tmp"

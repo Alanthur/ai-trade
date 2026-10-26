@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.6.0-hft-pack"
+const Version = "0.7.0-news-poly"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -23,6 +23,8 @@ type Root struct {
 	Strategy StrategyConfig `yaml:"strategy"`
 	// Strategies enables concurrent multi-strategy paper books when non-empty.
 	Strategies []StrategyConfig `yaml:"strategies"`
+	// Signals configures news + Polymarket steering (paper only).
+	Signals SignalsConfig `yaml:"signals"`
 }
 
 type MarketConfig struct {
@@ -65,9 +67,64 @@ type DaemonConfig struct {
 	PersistQuotesEverySec int `yaml:"persist_quotes_every_sec"`
 }
 
+// SignalsConfig controls news/Polymarket polling and strategy steering.
+type SignalsConfig struct {
+	// Enabled master switch (default true when section present; Default() enables).
+	Enabled *bool `yaml:"enabled"`
+	// Dir persists JSONL + latest.json (default data/signals).
+	Dir string `yaml:"dir"`
+	News NewsSignalsConfig `yaml:"news"`
+	Polymarket PolymarketSignalsConfig `yaml:"polymarket"`
+	Steering SteeringConfig `yaml:"steering"`
+}
+
+// NewsSignalsConfig selects a news provider.
+type NewsSignalsConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// Provider: rss | cryptopanic | auto (default auto).
+	Provider string `yaml:"provider"`
+	// PollIntervalSec default 300.
+	PollIntervalSec int `yaml:"poll_interval_sec"`
+	// APIKeyEnv is the env var holding CryptoPanic auth token (default CRYPTOPANIC_AUTH_TOKEN).
+	APIKeyEnv string `yaml:"api_key_env"`
+	// RSSFeeds optional override list.
+	RSSFeeds []string `yaml:"rss_feeds"`
+	Limit int `yaml:"limit"`
+}
+
+// PolymarketSignalsConfig configures Gamma public search.
+type PolymarketSignalsConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	PollIntervalSec int `yaml:"poll_interval_sec"`
+	Keywords []string `yaml:"keywords"`
+	Limit int `yaml:"limit"`
+	// BaseURL override (default https://gamma-api.polymarket.com).
+	BaseURL string `yaml:"base_url"`
+}
+
+// SteeringConfig maps signals → strategy weights / size.
+type SteeringConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	PollIntervalSec int `yaml:"poll_interval_sec"`
+	MinNewsAbsScore float64 `yaml:"min_news_abs_score"`
+	PolyYesBullish float64 `yaml:"poly_yes_bullish"`
+	PolyYesBearish float64 `yaml:"poly_yes_bearish"`
+	SizeMultMin float64 `yaml:"size_mult_min"`
+	SizeMultMax float64 `yaml:"size_mult_max"`
+	AlignBoost float64 `yaml:"align_boost"`
+}
+
+// SignalsEnabled returns whether the signals subsystem is on (default true).
+func (s SignalsConfig) SignalsEnabled() bool {
+	if s.Enabled == nil {
+		return true
+	}
+	return *s.Enabled
+}
+
 // StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
-	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | manual
+	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news | manual
 	Name string `yaml:"name"`
 	// Qty is the paper order size as a decimal string.
 	Qty string `yaml:"qty"`
@@ -150,6 +207,41 @@ func Default() Root {
 				Name: "range_breakout", Qty: "0.001", Leverage: 5,
 				RangeBars: 15, BreakoutBPS: 5,
 			},
+			{
+				Name: "poly_news", Qty: "0.001", Leverage: 5,
+			},
+		},
+		Signals: defaultSignals(),
+	}
+}
+
+func defaultSignals() SignalsConfig {
+	on := true
+	return SignalsConfig{
+		Enabled: &on,
+		Dir:     "data/signals",
+		News: NewsSignalsConfig{
+			Enabled:         &on,
+			Provider:        "auto",
+			PollIntervalSec: 300,
+			APIKeyEnv:       "CRYPTOPANIC_AUTH_TOKEN",
+			Limit:           40,
+		},
+		Polymarket: PolymarketSignalsConfig{
+			Enabled:         &on,
+			PollIntervalSec: 180,
+			Keywords:        []string{"bitcoin", "ethereum", "BTC", "ETH", "crypto"},
+			Limit:           25,
+		},
+		Steering: SteeringConfig{
+			Enabled:         &on,
+			PollIntervalSec: 60,
+			MinNewsAbsScore: 0.12,
+			PolyYesBullish:  0.55,
+			PolyYesBearish:  0.45,
+			SizeMultMin:     0.5,
+			SizeMultMax:     1.5,
+			AlignBoost:      0.25,
 		},
 	}
 }
@@ -265,6 +357,75 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Strategies != nil {
 		out.Strategies = overlay.Strategies
 	}
+	out.Signals = mergeSignals(out.Signals, overlay.Signals)
+	return out
+}
+
+func mergeSignals(base, overlay SignalsConfig) SignalsConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.Dir != "" {
+		out.Dir = overlay.Dir
+	}
+	if overlay.News.Enabled != nil {
+		out.News.Enabled = overlay.News.Enabled
+	}
+	if overlay.News.Provider != "" {
+		out.News.Provider = overlay.News.Provider
+	}
+	if overlay.News.PollIntervalSec != 0 {
+		out.News.PollIntervalSec = overlay.News.PollIntervalSec
+	}
+	if overlay.News.APIKeyEnv != "" {
+		out.News.APIKeyEnv = overlay.News.APIKeyEnv
+	}
+	if len(overlay.News.RSSFeeds) > 0 {
+		out.News.RSSFeeds = overlay.News.RSSFeeds
+	}
+	if overlay.News.Limit != 0 {
+		out.News.Limit = overlay.News.Limit
+	}
+	if overlay.Polymarket.Enabled != nil {
+		out.Polymarket.Enabled = overlay.Polymarket.Enabled
+	}
+	if overlay.Polymarket.PollIntervalSec != 0 {
+		out.Polymarket.PollIntervalSec = overlay.Polymarket.PollIntervalSec
+	}
+	if len(overlay.Polymarket.Keywords) > 0 {
+		out.Polymarket.Keywords = overlay.Polymarket.Keywords
+	}
+	if overlay.Polymarket.Limit != 0 {
+		out.Polymarket.Limit = overlay.Polymarket.Limit
+	}
+	if overlay.Polymarket.BaseURL != "" {
+		out.Polymarket.BaseURL = overlay.Polymarket.BaseURL
+	}
+	if overlay.Steering.Enabled != nil {
+		out.Steering.Enabled = overlay.Steering.Enabled
+	}
+	if overlay.Steering.PollIntervalSec != 0 {
+		out.Steering.PollIntervalSec = overlay.Steering.PollIntervalSec
+	}
+	if overlay.Steering.MinNewsAbsScore != 0 {
+		out.Steering.MinNewsAbsScore = overlay.Steering.MinNewsAbsScore
+	}
+	if overlay.Steering.PolyYesBullish != 0 {
+		out.Steering.PolyYesBullish = overlay.Steering.PolyYesBullish
+	}
+	if overlay.Steering.PolyYesBearish != 0 {
+		out.Steering.PolyYesBearish = overlay.Steering.PolyYesBearish
+	}
+	if overlay.Steering.SizeMultMin != 0 {
+		out.Steering.SizeMultMin = overlay.Steering.SizeMultMin
+	}
+	if overlay.Steering.SizeMultMax != 0 {
+		out.Steering.SizeMultMax = overlay.Steering.SizeMultMax
+	}
+	if overlay.Steering.AlignBoost != 0 {
+		out.Steering.AlignBoost = overlay.Steering.AlignBoost
+	}
 	return out
 }
 
@@ -319,6 +480,68 @@ func applyDefaults(cfg *Root) {
 	cfg.Strategy = withStrategyDefaults(cfg.Strategy, def.Strategy)
 	for i := range cfg.Strategies {
 		cfg.Strategies[i] = withStrategyDefaults(cfg.Strategies[i], def.Strategy)
+	}
+	applySignalsDefaults(&cfg.Signals)
+}
+
+func applySignalsDefaults(s *SignalsConfig) {
+	def := defaultSignals()
+	if s.Enabled == nil {
+		s.Enabled = def.Enabled
+	}
+	if s.Dir == "" {
+		s.Dir = def.Dir
+	}
+	if s.News.Enabled == nil {
+		s.News.Enabled = def.News.Enabled
+	}
+	if s.News.Provider == "" {
+		s.News.Provider = def.News.Provider
+	}
+	if s.News.PollIntervalSec <= 0 {
+		s.News.PollIntervalSec = def.News.PollIntervalSec
+	}
+	if s.News.APIKeyEnv == "" {
+		s.News.APIKeyEnv = def.News.APIKeyEnv
+	}
+	if s.News.Limit <= 0 {
+		s.News.Limit = def.News.Limit
+	}
+	if s.Polymarket.Enabled == nil {
+		s.Polymarket.Enabled = def.Polymarket.Enabled
+	}
+	if s.Polymarket.PollIntervalSec <= 0 {
+		s.Polymarket.PollIntervalSec = def.Polymarket.PollIntervalSec
+	}
+	if len(s.Polymarket.Keywords) == 0 {
+		s.Polymarket.Keywords = def.Polymarket.Keywords
+	}
+	if s.Polymarket.Limit <= 0 {
+		s.Polymarket.Limit = def.Polymarket.Limit
+	}
+	if s.Steering.Enabled == nil {
+		s.Steering.Enabled = def.Steering.Enabled
+	}
+	if s.Steering.PollIntervalSec <= 0 {
+		s.Steering.PollIntervalSec = def.Steering.PollIntervalSec
+	}
+	if s.Steering.MinNewsAbsScore == 0 {
+		s.Steering.MinNewsAbsScore = def.Steering.MinNewsAbsScore
+	}
+	if s.Steering.PolyYesBullish == 0 {
+		s.Steering.PolyYesBullish = def.Steering.PolyYesBullish
+	}
+	if s.Steering.PolyYesBearish == 0 {
+		s.Steering.PolyYesBearish = def.Steering.PolyYesBearish
+	}
+	if s.Steering.SizeMultMin == 0 {
+		s.Steering.SizeMultMin = def.Steering.SizeMultMin
+	}
+	if s.Steering.SizeMultMax == 0 {
+		s.Steering.SizeMultMax = def.Steering.SizeMultMax
+	}
+	if s.Steering.AlignBoost == 0 {
+		s.Steering.AlignBoost = def.Steering.AlignBoost
 	}
 }
 

@@ -67,3 +67,33 @@ strategies:
     leverage: 5
     range_bars: 15
     breakout_bps: 5
+  # Opens Binance-perp paper only when news + Polymarket odds align (no Polymarket money orders).
+  - name: poly_news
+    qty: "0.001"
+    leverage: 5
+
+# News + Polymarket public signals → strategy weights / size (paper only; noisy & lagged).
+signals:
+  enabled: true
+  dir: data/signals
+  news:
+    enabled: true
+    # auto = CryptoPanic if CRYPTOPANIC_AUTH_TOKEN set, else free RSS (CoinDesk + CoinTelegraph)
+    provider: auto
+    poll_interval_sec: 300
+    api_key_env: CRYPTOPANIC_AUTH_TOKEN
+    limit: 40
+  polymarket:
+    enabled: true
+    poll_interval_sec: 180
+    keywords: [bitcoin, ethereum, BTC, ETH, crypto]
+    limit: 25
+  steering:
+    enabled: true
+    poll_interval_sec: 60
+    min_news_abs_score: 0.12
+    poly_yes_bullish: 0.55
+    poly_yes_bearish: 0.45
+    size_mult_min: 0.5
+    size_mult_max: 1.5
+    align_boost: 0.25

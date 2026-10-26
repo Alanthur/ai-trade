@@ -19,6 +19,7 @@ func main() {
 	reviewNow := flag.Bool("review-now", false, "generate previous calendar day's review immediately, then keep running")
 	smokeSchedule := flag.Bool("smoke-schedule", false, "fire review scheduler once for yesterday and exit (no wait until 01:00)")
 	smoke := flag.Bool("smoke", false, "wait for live mark, force one strategy→paper order, write review-now, then exit")
+	smokeSignals := flag.Bool("smoke-signals", false, "refresh news+Polymarket+steering once (static fallback if HTTP fails) and exit")
 	strategyNotes := flag.String("strategy-notes", "", "optional review strategy-parameter notes")
 	compareNotes := flag.String("compare-notes", "", "optional review run-comparison notes")
 	flag.Parse()
@@ -37,6 +38,7 @@ func main() {
 		ReviewNow:      *reviewNow || *smoke,
 		SmokeSchedule:  *smokeSchedule,
 		SmokeAutoTrade: *smoke,
+		SmokeSignals:   *smokeSignals,
 		StrategyNotes:  *strategyNotes,
 		CompareNotes:   *compareNotes,
 	}

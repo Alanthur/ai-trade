@@ -18,7 +18,12 @@ import (
 	"ai-trade/internal/paper"
 	"ai-trade/internal/review"
 	"ai-trade/internal/risk"
+	"ai-trade/internal/signals/loop"
+	"ai-trade/internal/signals/news"
+	"ai-trade/internal/signals/polymarket"
+	"ai-trade/internal/signals/store"
 	"ai-trade/internal/strategy"
+	"ai-trade/internal/strategy/steering"
 	"ai-trade/internal/summary"
 
 	"github.com/shopspring/decimal"
@@ -39,6 +44,8 @@ type Options struct {
 	SmokeSchedule bool
 	// SmokeAutoTrade waits for a live mark then forces multi-strategy paper order paths and exits.
 	SmokeAutoTrade bool
+	// SmokeSignals refreshes news/Polymarket/steering once (real HTTP with static fallback) then exits.
+	SmokeSignals bool
 	// StrategyNotes / CompareNotes optional review placeholders.
 	StrategyNotes string
 	CompareNotes  string
@@ -70,6 +77,9 @@ type App struct {
 	klineCount atomic.Int64
 	tickCount  atomic.Int64
 	orderCount atomic.Int64
+
+	signals *loop.Refresher
+	sigStore *store.Store
 }
 
 // New builds a daemon App (does not start I/O).
@@ -136,7 +146,7 @@ func New(opts Options) (*App, error) {
 
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
 
-	return &App{
+	app := &App{
 		opts:   opts,
 		log:    log,
 		cfg:    cfg,
@@ -146,7 +156,79 @@ func New(opts Options) (*App, error) {
 		books:  books,
 		pool:   pool,
 		loc:    loc,
-	}, nil
+	}
+	app.initSignals()
+	return app, nil
+}
+
+func (a *App) initSignals() {
+	sc := a.cfg.Signals
+	if !sc.SignalsEnabled() && !a.opts.SmokeSignals {
+		return
+	}
+	sigDir := resolvePath(sc.Dir)
+	if sigDir == "" {
+		sigDir = "data/signals"
+	}
+	a.sigStore = store.New(sigDir)
+
+	var newsProv news.Provider
+	if sc.News.Enabled == nil || *sc.News.Enabled {
+		newsProv = news.NewProvider(news.Config{
+			Provider:     sc.News.Provider,
+			AuthTokenEnv: sc.News.APIKeyEnv,
+			RSSFeeds:     sc.News.RSSFeeds,
+			Limit:        sc.News.Limit,
+			Log:          a.log,
+		})
+	}
+	var poly polymarket.Fetcher
+	if sc.Polymarket.Enabled == nil || *sc.Polymarket.Enabled {
+		poly = polymarket.NewClient(polymarket.Config{
+			BaseURL:  sc.Polymarket.BaseURL,
+			Keywords: sc.Polymarket.Keywords,
+			Limit:    sc.Polymarket.Limit,
+		})
+	}
+	stCfg := steering.DefaultConfig()
+	if sc.Steering.MinNewsAbsScore != 0 {
+		stCfg.MinNewsAbsScore = sc.Steering.MinNewsAbsScore
+	}
+	if sc.Steering.PolyYesBullish != 0 {
+		stCfg.PolyYesBullish = sc.Steering.PolyYesBullish
+	}
+	if sc.Steering.PolyYesBearish != 0 {
+		stCfg.PolyYesBearish = sc.Steering.PolyYesBearish
+	}
+	if sc.Steering.SizeMultMin != 0 {
+		stCfg.SizeMultMin = sc.Steering.SizeMultMin
+	}
+	if sc.Steering.SizeMultMax != 0 {
+		stCfg.SizeMultMax = sc.Steering.SizeMultMax
+	}
+	if sc.Steering.AlignBoost != 0 {
+		stCfg.AlignBoost = sc.Steering.AlignBoost
+	}
+
+	a.signals = &loop.Refresher{
+		News:       newsProv,
+		Poly:       poly,
+		Policy:     steering.Policy{Cfg: stCfg},
+		Store:      a.sigStore,
+		Log:        a.log,
+		NewsEvery:  time.Duration(sc.News.PollIntervalSec) * time.Second,
+		PolyEvery:  time.Duration(sc.Polymarket.PollIntervalSec) * time.Second,
+		SteerEvery: time.Duration(sc.Steering.PollIntervalSec) * time.Second,
+		OnDecision: a.onSteeringDecision,
+	}
+}
+
+func (a *App) onSteeringDecision(d steering.Decision) {
+	for _, b := range a.books {
+		if pn, ok := b.strat.(*strategy.PolyNews); ok {
+			pn.SetDecision(d)
+		}
+	}
 }
 
 func (a *App) strategyNames() string {
@@ -179,6 +261,17 @@ func (a *App) Run(ctx context.Context) error {
 	fmt.Printf("paper_dir=%s reviews=%s quotes=%s equity_per_book=%.0f USDT (global DD=%g%%)\n",
 		resolvePath(a.cfg.Daemon.PaperDir), resolvePath(a.cfg.Daemon.ReviewsDir), a.quotes.Path(),
 		a.cfg.Paper.InitialEquityUSDT, a.cfg.Risk.MaxDrawdownPct)
+	if a.signals != nil {
+		fmt.Printf("signals=on dir=%s news=%v poly=%v steering_poll=%ds (paper only; noisy/laggy)\n",
+			resolvePath(a.cfg.Signals.Dir),
+			a.cfg.Signals.News.Provider,
+			a.cfg.Signals.Polymarket.Enabled == nil || *a.cfg.Signals.Polymarket.Enabled,
+			a.cfg.Signals.Steering.PollIntervalSec)
+	}
+
+	if a.opts.SmokeSignals {
+		return a.runSmokeSignals(ctx)
+	}
 
 	marks := make(chan exchange.MarkPrice, 256)
 	klines := make(chan exchange.Kline, 256)
@@ -211,6 +304,14 @@ func (a *App) Run(ctx context.Context) error {
 		defer wg.Done()
 		a.persistLoop(ctx, persistEvery)
 	}()
+
+	if a.signals != nil && a.cfg.Signals.SignalsEnabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.signals.Run(ctx)
+		}()
+	}
 
 	go func() {
 		if err := a.feed.SubscribeMarkPrice(ctx, symbols, marks); err != nil && ctx.Err() == nil {
@@ -384,11 +485,60 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		a.log.Warn("strategy error", "strategy", b.id, "err", err)
 		return
 	}
+	if !a.strategyEnabled(b.id) {
+		return
+	}
 	for _, sig := range sigs {
+		sig = a.steerSignal(b.id, sig)
 		if err := a.executeSignal(ctx, b, sig); err != nil {
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 		}
 	}
+}
+
+func (a *App) strategyEnabled(id string) bool {
+	if a.signals == nil {
+		return true
+	}
+	dec, ok := a.signals.Latest()
+	if !ok || len(dec.Enabled) == 0 {
+		return true
+	}
+	if en, exists := dec.Enabled[id]; exists {
+		return en
+	}
+	return true
+}
+
+func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
+	if a.signals == nil {
+		return sig
+	}
+	dec, ok := a.signals.Latest()
+	if !ok {
+		return sig
+	}
+	w := 1.0
+	if ww, exists := dec.Weights[id]; exists {
+		w = ww
+	}
+	mult := dec.SizeMultiplier
+	if mult <= 0 {
+		mult = 1
+	}
+	scale := w * mult
+	if scale <= 0 {
+		sig.ReduceOnly = true
+		sig.Reason = sig.Reason + " [steering weight=0]"
+		return sig
+	}
+	if scale != 1 && sig.Qty != "" {
+		if q, err := decimal.NewFromString(sig.Qty); err == nil {
+			sig.Qty = q.Mul(decimal.NewFromFloat(scale)).String()
+			sig.Reason = fmt.Sprintf("%s [steer x%.2f bias=%s]", sig.Reason, scale, dec.Bias)
+		}
+	}
+	return sig
 }
 
 func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) error {
@@ -466,6 +616,7 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		StrategyParameterNotes: notes,
 		RunComparisonNotes:     a.opts.CompareNotes,
 		Version:                config.Version,
+		SignalsDir:             resolvePath(a.cfg.Signals.Dir),
 	})
 	if err != nil {
 		return err
@@ -530,6 +681,8 @@ func (a *App) smokeBook(ctx context.Context, b *book, sym exchange.Symbol, markP
 		return a.forceMeanReversion(ctx, b, s, sym, markPrice)
 	case *strategy.RangeBreakout:
 		return a.forceRangeBreakout(ctx, b, s, sym, markPrice)
+	case *strategy.PolyNews:
+		return a.forcePolyNews(ctx, b, s, sym)
 	default:
 		return a.executeSignal(ctx, b, strategy.Signal{
 			Symbol:   sym,
@@ -539,6 +692,74 @@ func (a *App) smokeBook(ctx context.Context, b *book, sym exchange.Symbol, markP
 			Reason:   "smoke direct open (" + b.id + ")",
 		})
 	}
+}
+
+func (a *App) forcePolyNews(ctx context.Context, b *book, pn *strategy.PolyNews, sym exchange.Symbol) error {
+	dec := steering.Decision{
+		Bias:           steering.BiasLong,
+		Aligned:        true,
+		SizeMultiplier: 1,
+		NewsScore:      0.4,
+		PolyYesAvg:     0.62,
+		Enabled:        map[string]bool{"poly_news": true},
+		Weights:        map[string]float64{"poly_news": 1},
+		Reasons:        []string{"smoke forced alignment"},
+	}
+	pn.SetDecision(dec)
+	sigs, err := pn.OnMark(ctx, exchange.MarkPrice{Symbol: sym, Price: "1"})
+	if err != nil {
+		return err
+	}
+	if len(sigs) == 0 {
+		return a.executeSignal(ctx, b, strategy.Signal{
+			Symbol: sym, Side: exchange.SideBuy, Qty: b.cfg.Qty, Leverage: b.cfg.Leverage,
+			Reason: "smoke direct open (poly_news fallback)",
+		})
+	}
+	// Bypass steering gate (live refresher may still be neutral during smoke).
+	for _, sig := range sigs {
+		if err := a.executeSignal(ctx, b, sig); err != nil {
+			return err
+		}
+	}
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+	return nil
+}
+
+// runSmokeSignals refreshes news + Polymarket + steering once; falls back to static fixtures if HTTP fails.
+func (a *App) runSmokeSignals(ctx context.Context) error {
+	if a.signals == nil {
+		a.initSignals()
+	}
+	if a.signals == nil {
+		return fmt.Errorf("smoke-signals: signals disabled in config")
+	}
+	err := a.signals.RefreshOnce(ctx)
+	newsItems, markets, dec, ok := a.signals.Snapshot()
+	if len(newsItems) == 0 || len(markets) == 0 {
+		a.log.Warn("smoke-signals: live fetch incomplete; injecting static fixtures", "err", err)
+		a.signals.News = news.StaticProvider{Items: []news.Item{{
+			Headline: "Bitcoin surges on ETF inflows (smoke fixture)",
+			Score:    0.5, Sentiment: news.Bullish, Provider: "static",
+			PublishedAt: time.Now().UTC(),
+			Assets:      map[string]news.Sentiment{"BTC": news.Bullish},
+		}}}
+		a.signals.Poly = polymarket.StaticClient{Markets: []polymarket.Market{{
+			ID: "smoke", Title: "Bitcoin above $100k by year end?",
+			Slug: "smoke-btc", YesPrice: 0.61, Volume: 1e6, FetchedAt: time.Now().UTC(),
+		}}}
+		_ = a.signals.RefreshOnce(ctx)
+		newsItems, markets, dec, ok = a.signals.Snapshot()
+	}
+	if !ok {
+		return fmt.Errorf("smoke-signals: no steering decision")
+	}
+	fmt.Printf("smoke-signals OK news=%d markets=%d bias=%s aligned=%v size_mult=%.2f\n",
+		len(newsItems), len(markets), dec.Bias, dec.Aligned, dec.SizeMultiplier)
+	if a.sigStore != nil {
+		fmt.Printf("signals persisted under %s\n", a.sigStore.Dir)
+	}
+	return nil
 }
 
 func (a *App) forceCrossoverOrder(ctx context.Context, b *book, ma *strategy.MACrossover, sym exchange.Symbol, markPrice string) error {
