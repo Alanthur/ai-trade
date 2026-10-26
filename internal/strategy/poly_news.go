@@ -32,7 +32,7 @@ func NewPolyNews(cfg PolyNewsConfig) *PolyNews {
 		cfg.Qty = "0.001"
 	}
 	if cfg.Leverage <= 0 {
-		cfg.Leverage = 5
+		cfg.Leverage = 100
 	}
 	return &PolyNews{
 		cfg:   cfg,

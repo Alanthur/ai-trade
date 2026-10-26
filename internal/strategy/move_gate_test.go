@@ -8,6 +8,19 @@ import (
 	"ai-trade/internal/exchange"
 )
 
+func TestQtyNeededForMinMoveBTC100xExample(t *testing.T) {
+	// 12 bps @ BTC 100k: qty_needed for 10 USDT = 10 / (0.0012 * 100000) ~= 0.08333
+	// At 500U * 100x, max notional ~= 50k => max_qty ~= 0.5 >> needed
+	q := QtyNeededForMinMove(BPSToFrac(12), 100000, 10)
+	if q < 0.083 || q > 0.084 {
+		t.Fatalf("qty_needed=%.6f want ~0.0833", q)
+	}
+	move := MoveUSDT(BPSToFrac(12), 100000, q)
+	if move < 9.99 || move > 10.01 {
+		t.Fatalf("move at needed=%.6f want 10", move)
+	}
+}
+
 func TestEvaluateOpenMoveGateSkipSmall(t *testing.T) {
 	// 12 bps on BTC @ 100000 with qty 0.001 → move = 0.0012 * 100000 * 0.001 = 0.12 << 10
 	sig := Signal{MoveFrac: BPSToFrac(12), MoveKnown: true, Qty: "0.001"}

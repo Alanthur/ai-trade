@@ -1,12 +1,13 @@
 // Package strategy defines the replaceable strategy interface and short-horizon
 // paper strategies (WS mark / aggTrade / 1m kline). This is paper HFT for
-// same-day review comparison — not co-located exchange microsecond HFT.
+// same-day review comparison - not co-located exchange microsecond HFT.
 //
 // Built-ins: ma_crossover, tick_momentum, mean_reversion, range_breakout,
-// poly_news (news+Polymarket alignment → Binance-perp paper only), manual.
+// poly_news (news+Polymarket alignment -> Binance-perp paper only), manual.
 //
 // Each open Signal carries MoveFrac (or MoveKnown=false for poly_news) so the
-// daemon can gate on paper.min_open_move_usdt: move_usdt = MoveFrac*mark*qty.
+// daemon can size qty for paper.min_open_move_usdt within book margin*leverage:
+// move_usdt = MoveFrac*mark*qty.
 //
 // Cross-strategy enable/weight/size steering lives in strategy/steering and is
 // driven by internal/signals (news + Polymarket public HTTP). Still paper-only.

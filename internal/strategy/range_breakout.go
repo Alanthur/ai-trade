@@ -34,7 +34,7 @@ func NewRangeBreakout(cfg RangeBreakoutConfig) *RangeBreakout {
 		cfg.Qty = "0.001"
 	}
 	if cfg.Leverage <= 0 {
-		cfg.Leverage = 5
+		cfg.Leverage = 100
 	}
 	if cfg.RangeBars <= 1 {
 		cfg.RangeBars = 15

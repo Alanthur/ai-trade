@@ -515,55 +515,112 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	}
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
-		if skip, moveUSDT, thresh := a.skipOpenForSmallMove(b, sig); skip {
-			a.log.Info("skip open: move below min_open_move_usdt",
-				"strategy", b.id,
-				"symbol", sig.Symbol,
-				"side", sig.Side,
-				"move_usdt", fmt.Sprintf("%.6f", moveUSDT),
-				"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
-				"qty", sig.Qty,
-				"reason", sig.Reason,
-			)
+		sized, skip := a.sizeOpenForMinMove(b, sig)
+		if skip {
 			continue
 		}
+		sig = sized
 		if err := a.executeSignal(ctx, b, sig); err != nil {
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 		}
 	}
 }
 
-// skipOpenForSmallMove returns true when the detected move at the steered qty is below the floor.
-// Reduce-only signals are never gated here (no new risk).
-func (a *App) skipOpenForSmallMove(b *book, sig strategy.Signal) (skip bool, moveUSDT, thresh float64) {
+// sizeOpenForMinMove sizes open qty so move_usdt >= min_open_move_usdt within THIS book's
+// available margin at strategy leverage (capped by paper.max_leverage). Reduce-only and
+// smoke paths are unchanged. When the gate is off (threshold ≤ 0), qty is left as steered.
+func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal, bool) {
 	if sig.ReduceOnly {
-		return false, 0, 0
+		return sig, false
 	}
 	if a.opts.SmokeAutoTrade {
-		return false, 0, 0
+		return sig, false
 	}
-	thresh = a.minOpenMove
+	thresh := a.minOpenMove
 	if b != nil {
 		thresh = b.cfg.OpenMoveFloor(a.cfg.Paper)
 	}
 	if thresh <= 0 {
-		return false, 0, 0
+		return sig, false
 	}
-	qty, err := decimal.NewFromString(sig.Qty)
-	if err != nil || !qty.GreaterThan(decimal.Zero) {
-		return false, 0, thresh
+
+	qtyDefault, err := decimal.NewFromString(sig.Qty)
+	if err != nil || !qtyDefault.GreaterThan(decimal.Zero) {
+		a.log.Info("skip open: invalid qty",
+			"strategy", b.id, "symbol", sig.Symbol, "qty", sig.Qty)
+		return sig, true
 	}
 	markDec, ok := paper.CacheMarks{Cache: a.cache}.Mark(sig.Symbol)
 	if !ok || !markDec.GreaterThan(decimal.Zero) {
-		return false, 0, thresh
+		a.log.Info("skip open: no mark for sizing",
+			"strategy", b.id, "symbol", sig.Symbol)
+		return sig, true
 	}
-	mark, _ := markDec.Float64()
-	qtyF, _ := qty.Float64()
-	dec := strategy.EvaluateOpenMoveGate(sig, mark, qtyF, thresh, a.minEdgeBPS)
-	if dec.OK {
-		return false, dec.MoveUSDT, thresh
+
+	frac, fracOK := strategy.ResolveMoveFrac(sig, a.minEdgeBPS)
+	if !fracOK {
+		// No move metric and no edge proxy — allow at default qty (same as EvaluateOpenMoveGate).
+		return sig, false
 	}
-	return true, dec.MoveUSDT, thresh
+
+	lev := sig.Leverage
+	if lev <= 0 && b != nil {
+		lev = b.cfg.Leverage
+	}
+	maxLev := a.cfg.Paper.MaxLeverage
+	if maxLev <= 0 {
+		maxLev = b.engine.MaxLeverage()
+	}
+	if lev <= 0 {
+		lev = maxLev
+	}
+	if lev > maxLev {
+		lev = maxLev
+	}
+	sig.Leverage = lev
+
+	avail := b.engine.Account().AvailableMargin()
+	plan := paper.PlanOpenForMinMove(
+		qtyDefault, markDec, avail,
+		decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
+		b.engine.Fees(), lev, maxLev,
+	)
+
+	a.log.Info("open size plan",
+		"strategy", b.id,
+		"symbol", sig.Symbol,
+		"side", sig.Side,
+		"qty_default", plan.QtyDefault.String(),
+		"qty_needed", plan.QtyNeeded.String(),
+		"qty_capped", plan.QtyCapped.String(),
+		"move_at_qty", plan.MoveAtQty.StringFixed(6),
+		"margin_used", plan.MarginUsed.StringFixed(4),
+		"leverage", plan.Leverage,
+		"avail_margin", plan.Avail.StringFixed(4),
+		"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
+		"reason", sig.Reason,
+	)
+
+	if plan.Skip {
+		a.log.Info("skip open: move below min_open_move_usdt even at full margin",
+			"strategy", b.id,
+			"symbol", sig.Symbol,
+			"side", sig.Side,
+			"qty_default", plan.QtyDefault.String(),
+			"qty_needed", plan.QtyNeeded.String(),
+			"qty_capped", plan.QtyCapped.String(),
+			"move_at_qty", plan.MoveAtQty.StringFixed(6),
+			"margin_used", plan.MarginUsed.StringFixed(4),
+			"leverage", plan.Leverage,
+			"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
+			"detail", plan.Reason,
+			"signal_reason", sig.Reason,
+		)
+		return sig, true
+	}
+
+	sig.Qty = plan.QtyCapped.String()
+	return sig, false
 }
 
 func (a *App) strategyEnabled(id string) bool {

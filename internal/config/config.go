@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.9.0-min-open-move"
+const Version = "0.10.0-margin-aware-sizing"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -42,7 +42,7 @@ type PaperConfig struct {
 	// MinCloseAbsPnLUSDT: skip reduce/close/flip when |realized| < this (default 10; 0 disables).
 	// Pointer so YAML can explicitly set 0.
 	MinCloseAbsPnLUSDT *float64 `yaml:"min_close_abs_pnl_usdt"`
-	// MinOpenMoveUSDT: skip open when detected signal move_usdt < this at requested qty (default 10; 0 disables).
+	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 10; 0 disables).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
 	// MinOpenTargetPnLUSDT: optional soft size-up within margin so qty*mark*(min_edge_bps/1e4) >= this
 	// (default 0 = off; prefer min_open_move_usdt). Legacy AT-11 size-up key.
@@ -245,29 +245,29 @@ func Default() Root {
 		Strategy: StrategyConfig{
 			Name:       "ma_crossover",
 			Qty:        "0.001",
-			Leverage:   5,
+			Leverage:   100,
 			FastPeriod: 5,
 			SlowPeriod: 20,
 		},
 		Strategies: []StrategyConfig{
 			{
-				Name: "ma_crossover", Qty: "0.001", Leverage: 5,
+				Name: "ma_crossover", Qty: "0.001", Leverage: 100,
 				FastPeriod: 5, SlowPeriod: 20,
 			},
 			{
-				Name: "tick_momentum", Qty: "0.001", Leverage: 5,
+				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
 				TickWindow: 20, MomentumBPS: 8,
 			},
 			{
-				Name: "mean_reversion", Qty: "0.001", Leverage: 5,
+				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
 				MarkWindow: 30, ReversionBPS: 12,
 			},
 			{
-				Name: "range_breakout", Qty: "0.001", Leverage: 5,
+				Name: "range_breakout", Qty: "0.001", Leverage: 100,
 				RangeBars: 15, BreakoutBPS: 5,
 			},
 			{
-				Name: "poly_news", Qty: "0.001", Leverage: 5,
+				Name: "poly_news", Qty: "0.001", Leverage: 100,
 			},
 		},
 		Signals: defaultSignals(),

@@ -19,12 +19,14 @@ paper:
   # Economic gates (USDT). Set to 0 to disable. `-smoke` forces open/close floors to 0 temporarily.
   # Close: skip reduce/close/flip when |realized PnL| < min_close_abs_pnl_usdt (hold).
   min_close_abs_pnl_usdt: 10
-  # Open: skip when detected signal move_usdt < min_open_move_usdt at requested qty
-  # (after steer size_mult; before any soft size-up). Per-strategy override: strategies[].min_open_move_usdt.
+  # Open: size qty so move_usdt = frac*mark*qty >= min_open_move_usdt within THIS book's
+  # available margin at strategy leverage (≤ max_leverage). If even max_qty is too weak → skip.
+  # YAML qty is a floor/default, not a hard cap — sizing may open much larger (e.g. 500U×100x).
+  # Per-strategy override: strategies[].min_open_move_usdt.
   min_open_move_usdt: 10
   # Legacy optional soft size-up within available margin (default 0 = off). Prefer min_open_move_usdt.
   min_open_target_pnl_usdt: 0
-  min_edge_bps: 10         # soft size-up edge + poly_news open-move proxy (basis points)
+  min_edge_bps: 10         # soft size-up / poly_news open-move proxy (basis points)
 
 risk:
   # Hard stop: relative peak drawdown across ALL paper books; block new opens when breached
@@ -49,37 +51,38 @@ daemon:
 # strategy:
 #   name: ma_crossover
 #   qty: "0.001"
-#   leverage: 5
+#   leverage: 100
 #   fast_period: 5
 #   slow_period: 20
 
 # Multi-strategy concurrent paper books (preferred for early-phase HFT paper pack).
-# Same live feed; separate positions/fills tagged by strategy_id for same-day review.
+# Same live feed; separate 500U books tagged by strategy_id. leverage uses up to paper.max_leverage
+# so open sizing can reach ~equity×lev notional (e.g. 500×100 ≈ 50k) for min_open_move_usdt.
 strategies:
   - name: ma_crossover
     qty: "0.001"
-    leverage: 5
+    leverage: 100
     fast_period: 5
     slow_period: 20
   - name: tick_momentum
     qty: "0.001"
-    leverage: 5
+    leverage: 100
     tick_window: 20
     momentum_bps: 8
   - name: mean_reversion
     qty: "0.001"
-    leverage: 5
+    leverage: 100
     mark_window: 30
     reversion_bps: 12
   - name: range_breakout
     qty: "0.001"
-    leverage: 5
+    leverage: 100
     range_bars: 15
     breakout_bps: 5
   # Opens Binance-perp paper only when news + Polymarket odds align (no Polymarket money orders).
   - name: poly_news
     qty: "0.001"
-    leverage: 5
+    leverage: 100
 
 # News + Polymarket public signals → strategy weights / size (paper only; noisy & lagged).
 signals:

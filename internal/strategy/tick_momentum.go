@@ -33,7 +33,7 @@ func NewTickMomentum(cfg TickMomentumConfig) *TickMomentum {
 		cfg.Qty = "0.001"
 	}
 	if cfg.Leverage <= 0 {
-		cfg.Leverage = 5
+		cfg.Leverage = 100
 	}
 	if cfg.TickWindow <= 1 {
 		cfg.TickWindow = 20

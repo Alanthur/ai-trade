@@ -44,8 +44,10 @@ go run ./cmd/aitrade -smoke-signals
 
 | 动作 | 规则 |
 |------|------|
-| **开仓** | 在 **steering 后的请求 qty** 上算 `move_usdt`；若 `move_usdt < paper.min_open_move_usdt`（默认 **10**）→ **跳过开仓**，INFO 日志带 move vs 阈值。**不再**为凑目标盲目放大 qty（旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭；若显式打开则仅在可用保证金内 soft size-up） |
+| **开仓** | 按信号 `MoveFrac` 算 `qty_needed`，使 `move_usdt = frac×mark×qty ≥ min_open_move_usdt`（默认 **10**）；再按**本策略纸账户**可用保证金 × `strategies[].leverage`（≤ `paper.max_leverage`）得到 `max_qty`。最终 `qty = clamp(max(qty_needed, yaml qty), …, max_qty)`。够则按放大后的 qty 开仓（可远大于 yaml 默认 `0.001`）；即便满保证金仍 `move_usdt <` 阈值 → **跳过**并 INFO。旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭。 |
 | **平仓 / 减仓 / 翻仓前平仓** | 若预计 `|realized_pnl| < min_close_abs_pnl_usdt` → **跳过平仓、继续持有**；INFO 日志带原因与当前 unrealized（同符号约 30s 节流一次） |
+
+**算例（500U × 100x BTC）**：权益 500、杠杆 100 → 约 **5 万 USDT** 名义；BTC mark=100000 时 `max_qty ≈ 0.5`。12 bps 信号要凑满 10U 波动：`qty_needed = 10 / (0.0012 × 100000) ≈ 0.083`，远小于 `max_qty` → **按 ~0.083 开仓**（不是卡在 0.001 上直接跳过）。多策略时**每个 book 各自 500U**，互不共用保证金。
 
 各策略 `move_usdt`（`frac * mark * qty`）：
 
@@ -119,7 +121,8 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
 | `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限；`0` 关闭。YAML 可显式写 `0` |
-| `paper.min_open_move_usdt` | `10` | 开仓：信号波动 USDT 下限；`0` 关闭。策略级可覆盖 `strategies[].min_open_move_usdt` |
+| `paper.min_open_move_usdt` | `10` | 开仓：按保证金×杠杆放大 qty 后要求 `move_usdt` 下限；`0` 关闭。策略级可覆盖 |
+| `strategies[].leverage` | `100` | 开仓杠杆（≤ `paper.max_leverage`）；用于算 `max_qty≈avail×lev/mark`，勿再默认成 5x |
 | `paper.min_open_target_pnl_usdt` | `0` | （旧）可选 soft size-up 目标；默认关闭。勿与 move 门槛混淆 |
 | `paper.min_edge_bps` | `10` | soft size-up / `poly_news` 开仓波动代理（基点） |
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |

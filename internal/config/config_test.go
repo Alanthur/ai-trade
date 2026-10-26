@@ -65,6 +65,21 @@ func TestPaperPnLGateDefaults(t *testing.T) {
 	}
 }
 
+func TestDefaultStrategyLeverageIs100(t *testing.T) {
+	cfg := Default()
+	if cfg.Paper.MaxLeverage != 100 {
+		t.Fatalf("max_leverage=%d", cfg.Paper.MaxLeverage)
+	}
+	if cfg.Strategy.Leverage != 100 {
+		t.Fatalf("single strategy leverage=%d want 100", cfg.Strategy.Leverage)
+	}
+	for _, s := range EnabledStrategies(cfg) {
+		if s.Leverage != 100 {
+			t.Fatalf("%s leverage=%d want 100 (do not silently use 5x)", s.Name, s.Leverage)
+		}
+	}
+}
+
 func TestPaperPnLGatesFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.yaml")

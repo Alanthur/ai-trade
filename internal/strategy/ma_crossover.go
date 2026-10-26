@@ -32,7 +32,7 @@ func NewMACrossover(cfg MACrossoverConfig) *MACrossover {
 		cfg.Qty = "0.001"
 	}
 	if cfg.Leverage <= 0 {
-		cfg.Leverage = 5
+		cfg.Leverage = 100
 	}
 	if cfg.FastPeriod <= 0 {
 		cfg.FastPeriod = 5

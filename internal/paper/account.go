@@ -159,6 +159,18 @@ func (a *Account) Equity() decimal.Decimal {
 	return a.equityLocked()
 }
 
+// AvailableMargin returns equity minus used position margin (floored at 0).
+// Each multi-strategy book has its own Account — size opens within THIS book only.
+func (a *Account) AvailableMargin() decimal.Decimal {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	avail := a.equityLocked().Sub(a.usedMarginLocked())
+	if avail.IsNegative() {
+		return decimal.Zero
+	}
+	return avail
+}
+
 // DrawdownPct returns current drawdown vs peak as a percent (0–100 scale).
 func (a *Account) DrawdownPct() decimal.Decimal {
 	a.mu.RLock()

@@ -32,7 +32,7 @@ func NewMeanReversion(cfg MeanReversionConfig) *MeanReversion {
 		cfg.Qty = "0.001"
 	}
 	if cfg.Leverage <= 0 {
-		cfg.Leverage = 5
+		cfg.Leverage = 100
 	}
 	if cfg.MarkWindow <= 1 {
 		cfg.MarkWindow = 30
