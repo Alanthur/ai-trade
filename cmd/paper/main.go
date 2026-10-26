@@ -72,7 +72,7 @@ func main() {
 		// Tiny smoke open/close would otherwise be blocked; disable gates for this run only.
 		minClose = decimal.Zero
 		minOpen = decimal.Zero
-		log.Info("smoke: PnL gates disabled (min_close/min_open = 0)")
+		log.Info("smoke: economic gates disabled (min_close/min_open_target = 0)")
 	}
 
 	engine := paper.NewEngine(paper.EngineConfig{

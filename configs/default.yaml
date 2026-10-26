@@ -16,13 +16,15 @@ paper:
   # Conservative Phase-1 assumptions (aligned with plan §5)
   taker_fee_rate: 0.0004   # 0.04%
   slippage_bps: 4          # 4 bps one-way
-  # Min economic size gates (USDT). Set to 0 to disable. `-smoke` forces both to 0 temporarily.
+  # Economic gates (USDT). Set to 0 to disable. `-smoke` forces open/close floors to 0 temporarily.
   # Close: skip reduce/close/flip when |realized PnL| < min_close_abs_pnl_usdt (hold).
   min_close_abs_pnl_usdt: 10
-  # Open: scale qty so qty * mark * (min_edge_bps/1e4) >= min_open_target_pnl_usdt
-  # (still subject to margin / 20% DD / leverage caps). Round-trip taker fees should stay << this target.
-  min_open_target_pnl_usdt: 10
-  min_edge_bps: 10         # assumed edge for open sizing (basis points)
+  # Open: skip when detected signal move_usdt < min_open_move_usdt at requested qty
+  # (after steer size_mult; before any soft size-up). Per-strategy override: strategies[].min_open_move_usdt.
+  min_open_move_usdt: 10
+  # Legacy optional soft size-up within available margin (default 0 = off). Prefer min_open_move_usdt.
+  min_open_target_pnl_usdt: 0
+  min_edge_bps: 10         # soft size-up edge + poly_news open-move proxy (basis points)
 
 risk:
   # Hard stop: relative peak drawdown across ALL paper books; block new opens when breached

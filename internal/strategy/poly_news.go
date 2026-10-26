@@ -84,12 +84,14 @@ func (s *PolyNews) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signal, er
 	if len(s.dec.Reasons) > 0 {
 		reason += " (" + s.dec.Reasons[0] + ")"
 	}
+	// No intrinsic price-move metric; daemon uses paper.min_edge_bps as proxy for the open gate.
 	return []Signal{{
-		Symbol:   m.Symbol,
-		Side:     side,
-		Qty:      s.cfg.Qty,
-		Leverage: s.cfg.Leverage,
-		Reason:   reason,
+		Symbol:    m.Symbol,
+		Side:      side,
+		Qty:       s.cfg.Qty,
+		Leverage:  s.cfg.Leverage,
+		Reason:    reason,
+		MoveKnown: false,
 	}}, nil
 }
 

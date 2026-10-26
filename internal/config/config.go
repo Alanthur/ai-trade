@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.8.0-min-pnl-gates"
+const Version = "0.9.0-min-open-move"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -42,9 +42,12 @@ type PaperConfig struct {
 	// MinCloseAbsPnLUSDT: skip reduce/close/flip when |realized| < this (default 10; 0 disables).
 	// Pointer so YAML can explicitly set 0.
 	MinCloseAbsPnLUSDT *float64 `yaml:"min_close_abs_pnl_usdt"`
-	// MinOpenTargetPnLUSDT: scale open qty so qty*mark*(min_edge_bps/1e4) >= this (default 10; 0 disables).
+	// MinOpenMoveUSDT: skip open when detected signal move_usdt < this at requested qty (default 10; 0 disables).
+	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
+	// MinOpenTargetPnLUSDT: optional soft size-up within margin so qty*mark*(min_edge_bps/1e4) >= this
+	// (default 0 = off; prefer min_open_move_usdt). Legacy AT-11 size-up key.
 	MinOpenTargetPnLUSDT *float64 `yaml:"min_open_target_pnl_usdt"`
-	// MinEdgeBPS is the assumed edge (basis points) used when sizing opens (default 10).
+	// MinEdgeBPS is the assumed edge (bps) for soft size-up and poly_news open-move proxy (default 10).
 	MinEdgeBPS *float64 `yaml:"min_edge_bps"`
 }
 
@@ -56,15 +59,23 @@ func (p PaperConfig) CloseAbsPnLFloor() float64 {
 	return 10
 }
 
-// OpenTargetPnL returns the open sizing target in USDT (default 10).
-func (p PaperConfig) OpenTargetPnL() float64 {
-	if p.MinOpenTargetPnLUSDT != nil {
-		return *p.MinOpenTargetPnLUSDT
+// OpenMoveFloor returns the open-move gate in USDT (default 10; 0 disables).
+func (p PaperConfig) OpenMoveFloor() float64 {
+	if p.MinOpenMoveUSDT != nil {
+		return *p.MinOpenMoveUSDT
 	}
 	return 10
 }
 
-// EdgeBPS returns the assumed move in bps for open sizing (default 10).
+// OpenTargetPnL returns the optional soft size-up target in USDT (default 0 = off).
+func (p PaperConfig) OpenTargetPnL() float64 {
+	if p.MinOpenTargetPnLUSDT != nil {
+		return *p.MinOpenTargetPnLUSDT
+	}
+	return 0
+}
+
+// EdgeBPS returns the assumed move in bps for soft size-up / poly_news proxy (default 10).
 func (p PaperConfig) EdgeBPS() float64 {
 	if p.MinEdgeBPS != nil {
 		return *p.MinEdgeBPS
@@ -179,6 +190,17 @@ type StrategyConfig struct {
 	// Range breakout (1m high/low)
 	RangeBars   int     `yaml:"range_bars"`
 	BreakoutBPS float64 `yaml:"breakout_bps"`
+
+	// MinOpenMoveUSDT overrides paper.min_open_move_usdt for this strategy (nil = inherit).
+	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
+}
+
+// OpenMoveFloor returns this strategy's open-move gate, falling back to paper when unset.
+func (s StrategyConfig) OpenMoveFloor(paper PaperConfig) float64 {
+	if s.MinOpenMoveUSDT != nil {
+		return *s.MinOpenMoveUSDT
+	}
+	return paper.OpenMoveFloor()
 }
 
 // AutoTradeEnabled returns whether auto paper trading is on (default true).
@@ -201,7 +223,8 @@ func Default() Root {
 			TakerFeeRate:         0.0004,
 			SlippageBPS:          4,
 			MinCloseAbsPnLUSDT:   float64Ptr(10),
-			MinOpenTargetPnLUSDT: float64Ptr(10),
+			MinOpenMoveUSDT:      float64Ptr(10),
+			MinOpenTargetPnLUSDT: float64Ptr(0),
 			MinEdgeBPS:           float64Ptr(10),
 		},
 		Risk: RiskConfig{
@@ -358,6 +381,9 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.MinCloseAbsPnLUSDT != nil {
 		out.Paper.MinCloseAbsPnLUSDT = overlay.Paper.MinCloseAbsPnLUSDT
 	}
+	if overlay.Paper.MinOpenMoveUSDT != nil {
+		out.Paper.MinOpenMoveUSDT = overlay.Paper.MinOpenMoveUSDT
+	}
 	if overlay.Paper.MinOpenTargetPnLUSDT != nil {
 		out.Paper.MinOpenTargetPnLUSDT = overlay.Paper.MinOpenTargetPnLUSDT
 	}
@@ -497,8 +523,11 @@ func applyDefaults(cfg *Root) {
 	if cfg.Paper.MinCloseAbsPnLUSDT == nil {
 		cfg.Paper.MinCloseAbsPnLUSDT = float64Ptr(10)
 	}
+	if cfg.Paper.MinOpenMoveUSDT == nil {
+		cfg.Paper.MinOpenMoveUSDT = float64Ptr(10)
+	}
 	if cfg.Paper.MinOpenTargetPnLUSDT == nil {
-		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(10)
+		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(0)
 	}
 	if cfg.Paper.MinEdgeBPS == nil {
 		cfg.Paper.MinEdgeBPS = float64Ptr(10)

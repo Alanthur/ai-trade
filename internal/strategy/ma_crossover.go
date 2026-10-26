@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"ai-trade/internal/exchange"
@@ -107,12 +108,19 @@ func (s *MACrossover) OnKline(_ context.Context, k exchange.Kline) ([]Signal, er
 		side = exchange.SideSell
 		reason = fmt.Sprintf("death cross fast=%.4f slow=%.4f close=%.4f", fast, slow, closePx)
 	}
+	mid := (fast + slow) / 2
+	moveFrac := 0.0
+	if mid > 0 {
+		moveFrac = math.Abs(fast-slow) / mid
+	}
 	return []Signal{{
-		Symbol:   k.Symbol,
-		Side:     side,
-		Qty:      s.cfg.Qty,
-		Leverage: s.cfg.Leverage,
-		Reason:   reason,
+		Symbol:    k.Symbol,
+		Side:      side,
+		Qty:       s.cfg.Qty,
+		Leverage:  s.cfg.Leverage,
+		Reason:    reason,
+		MoveFrac:  moveFrac,
+		MoveKnown: true,
 	}}, nil
 }
 

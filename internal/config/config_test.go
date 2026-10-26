@@ -57,8 +57,11 @@ strategies:
 
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
-	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenTargetPnL() != 10 || cfg.Paper.EdgeBPS() != 10 {
-		t.Fatalf("defaults close=%v open=%v edge=%v", cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
+	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 10 ||
+		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 10 {
+		t.Fatalf("defaults close=%v move=%v target=%v edge=%v",
+			cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenMoveFloor(),
+			cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
 	}
 }
 
@@ -68,8 +71,13 @@ func TestPaperPnLGatesFromYAML(t *testing.T) {
 	body := `
 paper:
   min_close_abs_pnl_usdt: 0
+  min_open_move_usdt: 15
   min_open_target_pnl_usdt: 25
   min_edge_bps: 8
+strategies:
+  - name: mean_reversion
+    qty: "0.001"
+    min_open_move_usdt: 5
 `
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -81,10 +89,17 @@ paper:
 	if cfg.Paper.CloseAbsPnLFloor() != 0 {
 		t.Fatalf("want close gate 0 (disabled), got %v", cfg.Paper.CloseAbsPnLFloor())
 	}
+	if cfg.Paper.OpenMoveFloor() != 15 {
+		t.Fatalf("open move=%v", cfg.Paper.OpenMoveFloor())
+	}
 	if cfg.Paper.OpenTargetPnL() != 25 {
 		t.Fatalf("open target=%v", cfg.Paper.OpenTargetPnL())
 	}
 	if cfg.Paper.EdgeBPS() != 8 {
 		t.Fatalf("edge=%v", cfg.Paper.EdgeBPS())
+	}
+	got := EnabledStrategies(cfg)
+	if len(got) != 1 || got[0].OpenMoveFloor(cfg.Paper) != 5 {
+		t.Fatalf("strategy override: %+v", got)
 	}
 }

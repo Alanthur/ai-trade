@@ -5,6 +5,9 @@
 // Built-ins: ma_crossover, tick_momentum, mean_reversion, range_breakout,
 // poly_news (news+Polymarket alignment → Binance-perp paper only), manual.
 //
+// Each open Signal carries MoveFrac (or MoveKnown=false for poly_news) so the
+// daemon can gate on paper.min_open_move_usdt: move_usdt = MoveFrac*mark*qty.
+//
 // Cross-strategy enable/weight/size steering lives in strategy/steering and is
 // driven by internal/signals (news + Polymarket public HTTP). Still paper-only.
 package strategy

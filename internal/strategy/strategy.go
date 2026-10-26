@@ -16,6 +16,31 @@ type Signal struct {
 	Leverage   int
 	ReduceOnly bool
 	Reason     string
+	// MoveFrac is the absolute detected price move as a fraction of price
+	// (e.g. 12 bps → 0.0012). Used with mark*qty to form move_usdt for the open gate.
+	MoveFrac float64
+	// MoveKnown is false when the strategy has no price-move metric (e.g. poly_news);
+	// the daemon then proxies with paper.min_edge_bps.
+	MoveKnown bool
+}
+
+// MoveUSDT returns |moveFrac| * mark * qty (USDT notional of the detected move).
+func MoveUSDT(moveFrac, mark, qty float64) float64 {
+	if mark <= 0 || qty <= 0 {
+		return 0
+	}
+	if moveFrac < 0 {
+		moveFrac = -moveFrac
+	}
+	return moveFrac * mark * qty
+}
+
+// BPSToFrac converts absolute basis points to a price fraction.
+func BPSToFrac(bps float64) float64 {
+	if bps < 0 {
+		bps = -bps
+	}
+	return bps / 10000
 }
 
 // Strategy produces optional order intents from market updates.

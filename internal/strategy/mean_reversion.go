@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"ai-trade/internal/exchange"
@@ -103,11 +104,13 @@ func (s *MeanReversion) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 		reason = fmt.Sprintf("mean revert short mark=%.4f mean=%.4f dev=%.2f bps", px, mean, bps)
 	}
 	return []Signal{{
-		Symbol:   m.Symbol,
-		Side:     side,
-		Qty:      s.cfg.Qty,
-		Leverage: s.cfg.Leverage,
-		Reason:   reason,
+		Symbol:    m.Symbol,
+		Side:      side,
+		Qty:       s.cfg.Qty,
+		Leverage:  s.cfg.Leverage,
+		Reason:    reason,
+		MoveFrac:  BPSToFrac(math.Abs(bps)),
+		MoveKnown: true,
 	}}, nil
 }
 

@@ -75,6 +75,11 @@ type App struct {
 	pool   *risk.PoolGuard
 	loc    *time.Location
 
+	// Open-move gate (USDT); 0 disables. Smoke forces 0. Strategy YAML may override per book.
+	minOpenMove float64
+	// Assumed edge (bps) used as poly_news move proxy when Signal.MoveKnown is false.
+	minEdgeBPS float64
+
 	markCount  atomic.Int64
 	klineCount atomic.Int64
 	tickCount  atomic.Int64
@@ -114,14 +119,16 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
-	// Smoke forces tiny open/close paths; temporarily disable min-PnL gates so -smoke still works.
+	// Smoke forces tiny open/close paths; temporarily disable economic gates so -smoke still works.
 	minClose := decimal.NewFromFloat(cfg.Paper.CloseAbsPnLFloor())
-	minOpen := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
+	minOpenTarget := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
 	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
+	minOpenMove := cfg.Paper.OpenMoveFloor()
 	if opts.SmokeAutoTrade {
 		minClose = decimal.Zero
-		minOpen = decimal.Zero
-		log.Info("smoke: PnL gates disabled (min_close/min_open = 0)")
+		minOpenTarget = decimal.Zero
+		minOpenMove = 0
+		log.Info("smoke: economic gates disabled (min_close/min_open_move/min_open_target = 0)")
 	}
 
 	books := make([]*book, 0, len(strats))
@@ -145,7 +152,7 @@ func New(opts Options) (*App, error) {
 			MaxLeverage:          cfg.Paper.MaxLeverage,
 			StrategyID:           id,
 			MinCloseAbsPnLUSDT:   minClose,
-			MinOpenTargetPnLUSDT: minOpen,
+			MinOpenTargetPnLUSDT: minOpenTarget,
 			MinEdgeBPS:           minEdge,
 			Log:                  log,
 		})
@@ -163,15 +170,17 @@ func New(opts Options) (*App, error) {
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
 
 	app := &App{
-		opts:   opts,
-		log:    log,
-		cfg:    cfg,
-		feed:   feed,
-		cache:  cache,
-		quotes: market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
-		books:  books,
-		pool:   pool,
-		loc:    loc,
+		opts:        opts,
+		log:         log,
+		cfg:         cfg,
+		feed:        feed,
+		cache:       cache,
+		quotes:      market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
+		books:       books,
+		pool:        pool,
+		loc:         loc,
+		minOpenMove: minOpenMove,
+		minEdgeBPS:  cfg.Paper.EdgeBPS(),
 	}
 	app.initSignals()
 	return app, nil
@@ -506,10 +515,55 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	}
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
+		if skip, moveUSDT, thresh := a.skipOpenForSmallMove(b, sig); skip {
+			a.log.Info("skip open: move below min_open_move_usdt",
+				"strategy", b.id,
+				"symbol", sig.Symbol,
+				"side", sig.Side,
+				"move_usdt", fmt.Sprintf("%.6f", moveUSDT),
+				"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
+				"qty", sig.Qty,
+				"reason", sig.Reason,
+			)
+			continue
+		}
 		if err := a.executeSignal(ctx, b, sig); err != nil {
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 		}
 	}
+}
+
+// skipOpenForSmallMove returns true when the detected move at the steered qty is below the floor.
+// Reduce-only signals are never gated here (no new risk).
+func (a *App) skipOpenForSmallMove(b *book, sig strategy.Signal) (skip bool, moveUSDT, thresh float64) {
+	if sig.ReduceOnly {
+		return false, 0, 0
+	}
+	if a.opts.SmokeAutoTrade {
+		return false, 0, 0
+	}
+	thresh = a.minOpenMove
+	if b != nil {
+		thresh = b.cfg.OpenMoveFloor(a.cfg.Paper)
+	}
+	if thresh <= 0 {
+		return false, 0, 0
+	}
+	qty, err := decimal.NewFromString(sig.Qty)
+	if err != nil || !qty.GreaterThan(decimal.Zero) {
+		return false, 0, thresh
+	}
+	markDec, ok := paper.CacheMarks{Cache: a.cache}.Mark(sig.Symbol)
+	if !ok || !markDec.GreaterThan(decimal.Zero) {
+		return false, 0, thresh
+	}
+	mark, _ := markDec.Float64()
+	qtyF, _ := qty.Float64()
+	dec := strategy.EvaluateOpenMoveGate(sig, mark, qtyF, thresh, a.minEdgeBPS)
+	if dec.OK {
+		return false, dec.MoveUSDT, thresh
+	}
+	return true, dec.MoveUSDT, thresh
 }
 
 func (a *App) strategyEnabled(id string) bool {

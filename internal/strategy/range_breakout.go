@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"ai-trade/internal/exchange"
@@ -104,17 +105,23 @@ func (s *RangeBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signal, 
 			if dir != 0 && s.last[k.Symbol] != dir {
 				s.last[k.Symbol] = dir
 				side := exchange.SideBuy
+				// Breakout distance in price units → fraction of close.
+				dist := c - rh
 				reason := fmt.Sprintf("range breakout high lookback=%d rangeHigh=%.4f close=%.4f", n, rh, c)
 				if dir < 0 {
 					side = exchange.SideSell
+					dist = rl - c
 					reason = fmt.Sprintf("range breakdown lookback=%d rangeLow=%.4f close=%.4f", n, rl, c)
 				}
+				moveFrac := math.Abs(dist) / c
 				sigs = []Signal{{
-					Symbol:   k.Symbol,
-					Side:     side,
-					Qty:      s.cfg.Qty,
-					Leverage: s.cfg.Leverage,
-					Reason:   reason,
+					Symbol:    k.Symbol,
+					Side:      side,
+					Qty:       s.cfg.Qty,
+					Leverage:  s.cfg.Leverage,
+					Reason:    reason,
+					MoveFrac:  moveFrac,
+					MoveKnown: true,
 				}}
 			}
 		}

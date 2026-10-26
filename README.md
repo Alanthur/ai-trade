@@ -35,17 +35,27 @@ go run ./cmd/aitrade -smoke-signals
 1. **行情**：Binance 主网公开只读 WebSocket（mark + 1m kline + aggTrade）
 2. **模拟盘**：可替换短周期策略并行跑；每策略独立纸账户（`data/paper/<strategy_id>/`），成交带 `strategy_id`
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
-4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 10 USDT 经济意义门槛**（开仓放大 / 微利不平）
+4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 ~10 USDT 开仓波动 / 平仓盈亏门槛**（小波动不开；微利不平）
 5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
 
-### 最低 PnL 门槛（默认 10 USDT）
+### 开仓波动门槛与平仓 PnL 门槛（默认 10 USDT）
 
-避免 +0.06 这类 scratch 平仓吃掉手续费（各所费率不同，引擎已含 taker+滑点）：
+避免小波动乱开仓、以及 +0.06 这类 scratch 平仓吃掉手续费（引擎已含 taker+滑点）：
 
 | 动作 | 规则 |
 |------|------|
-| **开仓** | 按 `qty * mark * (min_edge_bps/1e4) ≥ min_open_target_pnl_usdt` **放大 qty**；仍受可用保证金、20% DD、杠杆上限约束。期望往返 taker 费 ≪ 目标（否则打 WARN） |
+| **开仓** | 在 **steering 后的请求 qty** 上算 `move_usdt`；若 `move_usdt < paper.min_open_move_usdt`（默认 **10**）→ **跳过开仓**，INFO 日志带 move vs 阈值。**不再**为凑目标盲目放大 qty（旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭；若显式打开则仅在可用保证金内 soft size-up） |
 | **平仓 / 减仓 / 翻仓前平仓** | 若预计 `|realized_pnl| < min_close_abs_pnl_usdt` → **跳过平仓、继续持有**；INFO 日志带原因与当前 unrealized（同符号约 30s 节流一次） |
+
+各策略 `move_usdt`（`frac * mark * qty`）：
+
+| 策略 | 波动度量 |
+|------|----------|
+| `mean_reversion` | `\|dev_bps\|/1e4 * mark * qty` |
+| `tick_momentum` | `\|momentum_bps\|/1e4 * mark * qty` |
+| `range_breakout` | `\|close−rangeExtreme\| * qty`（即突破距离 × 数量） |
+| `ma_crossover` | `\|fast−slow\|/mid * mark * qty` |
+| `poly_news` | 无价格波动；用 `paper.min_edge_bps` 作代理：`(edge_bps/1e4)*mark*qty` |
 
 `-smoke` / `cmd/paper -smoke` / `cmd/review -smoke` 会**临时把门槛置 0**，以便小仓位冒烟仍能开平。常驻 daemon **不会**自动关闭门槛。
 
@@ -109,8 +119,9 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
 | `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限；`0` 关闭。YAML 可显式写 `0` |
-| `paper.min_open_target_pnl_usdt` | `10` | 开仓目标经济意义；按 edge 放大 qty；`0` 关闭 |
-| `paper.min_edge_bps` | `10` | 开仓 sizing 假设边（基点） |
+| `paper.min_open_move_usdt` | `10` | 开仓：信号波动 USDT 下限；`0` 关闭。策略级可覆盖 `strategies[].min_open_move_usdt` |
+| `paper.min_open_target_pnl_usdt` | `0` | （旧）可选 soft size-up 目标；默认关闭。勿与 move 门槛混淆 |
+| `paper.min_edge_bps` | `10` | soft size-up / `poly_news` 开仓波动代理（基点） |
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |
 | `risk.warn_drawdown_pct` | `12` | 回撤预警阈值 |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |

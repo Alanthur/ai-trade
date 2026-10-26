@@ -55,8 +55,8 @@ type Engine struct {
 	maxLev     int
 	strategyID string
 	minClose   decimal.Decimal // skip reduce/close when |realized| < this (0 = off)
-	minOpen    decimal.Decimal // scale opens so qty*mark*(edge/1e4) >= this (0 = off)
-	minEdgeBPS decimal.Decimal // expected move (bps) used for open sizing
+	minOpen    decimal.Decimal // optional soft size-up target (0 = off; prefer min_open_move_usdt)
+	minEdgeBPS decimal.Decimal // assumed edge (bps) for soft size-up / poly_news proxy
 	log        *slog.Logger
 	// lastSkipLog avoids spamming the same hold decision every tick.
 	lastSkipLog map[exchange.Symbol]time.Time
@@ -75,7 +75,8 @@ type EngineConfig struct {
 	StrategyID string
 	// MinCloseAbsPnLUSDT: skip close/reduce/flip when |realized| < this (0 disables; config default 10).
 	MinCloseAbsPnLUSDT decimal.Decimal
-	// MinOpenTargetPnLUSDT + MinEdgeBPS: scale open qty so qty*mark*(bps/1e4) >= target (0 disables).
+	// MinOpenTargetPnLUSDT + MinEdgeBPS: optional soft size-up within available margin (0 disables; default 0).
+	// Primary open filter is paper.min_open_move_usdt in the daemon.
 	MinOpenTargetPnLUSDT decimal.Decimal
 	MinEdgeBPS           decimal.Decimal
 	// Log receives skip-close hold notices (optional; defaults to slog.Default).
@@ -206,12 +207,16 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 		}
 	}
 
-	// Open gate: scale qty so a min_edge_bps move targets at least min_open_target_pnl_usdt.
+	// Optional soft size-up (legacy min_open_target_pnl_usdt): never past available margin.
+	// Primary open filter is strategy min_open_move_usdt (daemon), not blind qty inflation.
+	eq := e.acct.equityLocked()
+	used := e.acct.usedMarginLocked()
+	avail := eq.Sub(used)
 	reqQty := qty
-	qty = ScaleOpenQty(qty, mark, e.minOpen, e.minEdgeBPS)
+	qty = SoftScaleOpenQty(qty, mark, e.minOpen, e.minEdgeBPS, avail, e.fees, lev)
 	if qty.GreaterThan(reqQty) {
 		rt := ProjectedRoundTripFees(e.fees, mark, qty)
-		e.log.Info("paper open sized up for min target PnL",
+		e.log.Info("paper open soft-sized within margin for min target PnL",
 			"strategy", e.strategyID,
 			"symbol", req.Symbol,
 			"qty_requested", reqQty.String(),
@@ -237,12 +242,9 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 	fee := e.fees.FeeOnNotional(notional)
 	margin := notional.Div(decimal.NewFromInt(int64(lev)))
 
-	eq := e.acct.equityLocked()
-	used := e.acct.usedMarginLocked()
-	avail := eq.Sub(used)
 	need := margin.Add(fee)
 	if avail.LessThan(need) {
-		return exchange.OrderAck{}, fmt.Errorf("paper: insufficient margin: need %s available %s (after min-PnL size-up qty=%s)", need.StringFixed(8), avail.StringFixed(8), qty.String())
+		return exchange.OrderAck{}, fmt.Errorf("paper: insufficient margin: need %s available %s (qty=%s)", need.StringFixed(8), avail.StringFixed(8), qty.String())
 	}
 
 	side := PosLong

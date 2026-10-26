@@ -3,6 +3,7 @@ package strategy
 import (
 	"context"
 	"fmt"
+	"math"
 	"sync"
 
 	"ai-trade/internal/exchange"
@@ -102,11 +103,13 @@ func (s *TickMomentum) OnTick(_ context.Context, t exchange.Tick) ([]Signal, err
 		reason = fmt.Sprintf("tick momentum %.2f bps over %d ticks last=%.4f", bps, w, last)
 	}
 	return []Signal{{
-		Symbol:   t.Symbol,
-		Side:     side,
-		Qty:      s.cfg.Qty,
-		Leverage: s.cfg.Leverage,
-		Reason:   reason,
+		Symbol:    t.Symbol,
+		Side:      side,
+		Qty:       s.cfg.Qty,
+		Leverage:  s.cfg.Leverage,
+		Reason:    reason,
+		MoveFrac:  BPSToFrac(math.Abs(bps)),
+		MoveKnown: true,
 	}}, nil
 }
 

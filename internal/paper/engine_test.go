@@ -198,7 +198,7 @@ func TestSkipCloseBelowMinAbsPnL(t *testing.T) {
 	}
 }
 
-func TestOpenSizingToMinTargetPnL(t *testing.T) {
+func TestOpenSoftSizingWithinMargin(t *testing.T) {
 	marks := NewMapMarks()
 	marks.Set("BTCUSDT", decimal.NewFromInt(100000))
 	eng := NewEngine(EngineConfig{
@@ -211,7 +211,7 @@ func TestOpenSizingToMinTargetPnL(t *testing.T) {
 		MinEdgeBPS:           decimal.NewFromInt(10), // 10 bps
 	})
 
-	// Request dust qty; engine should size up to qty = 10 / (100000 * 0.001) = 0.1
+	// Request dust qty; soft size-up to qty = 10 / (100000 * 0.001) = 0.1 (fits in 5000 equity).
 	ack, err := eng.Place(exchange.OrderRequest{
 		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
 		Qty: "0.001", Leverage: 5,
@@ -227,9 +227,38 @@ func TestOpenSizingToMinTargetPnL(t *testing.T) {
 	if !got.Equal(want) {
 		t.Fatalf("sized qty=%s want %s", got, want)
 	}
-	pos, ok := eng.Account().Position("BTCUSDT")
-	if !ok || !pos.Qty.Equal(want) {
-		t.Fatalf("position qty=%v want %s", pos.Qty, want)
+}
+
+func TestOpenSoftSizingCapsAtMargin(t *testing.T) {
+	marks := NewMapMarks()
+	marks.Set("BTCUSDT", decimal.NewFromInt(100000))
+	// 500U book: target size-up to 0.1 needs ~2000 margin — must cap, not blow up.
+	eng := NewEngine(EngineConfig{
+		InitialEquity:        decimal.NewFromInt(500),
+		Marks:                marks,
+		Risk:                 risk.NewGuard(risk.Default()),
+		MaxLeverage:          100,
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.NewFromInt(10),
+		MinEdgeBPS:           decimal.NewFromInt(10),
+	})
+	ack, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
+		Qty: "0.001", Leverage: 5,
+	})
+	if err != nil {
+		t.Fatalf("open should succeed with soft cap, got: %v", err)
+	}
+	got, err := decimal.NewFromString(ack.FilledQty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ideal := MinOpenQty(decimal.NewFromInt(100000), decimal.NewFromInt(10), decimal.NewFromInt(10))
+	if !got.LessThan(ideal) {
+		t.Fatalf("expected soft cap below ideal %s, got %s", ideal, got)
+	}
+	if !got.GreaterThanOrEqual(decimal.RequireFromString("0.001")) {
+		t.Fatalf("qty shrunk below request: %s", got)
 	}
 }
 
@@ -241,5 +270,12 @@ func TestMinOpenQtyHelper(t *testing.T) {
 	}
 	if !MinOpenQty(decimal.Zero, decimal.NewFromInt(10), decimal.NewFromInt(10)).IsZero() {
 		t.Fatal("zero mark should yield zero")
+	}
+	maxQ := MaxAffordableQty(
+		decimal.NewFromInt(100000), decimal.NewFromInt(500),
+		decimal.RequireFromString("0.0004"), decimal.NewFromInt(4), 5,
+	)
+	if !maxQ.GreaterThan(decimal.Zero) || !maxQ.LessThan(decimal.RequireFromString("0.1")) {
+		t.Fatalf("max affordable unexpected: %s", maxQ)
 	}
 }
