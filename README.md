@@ -25,12 +25,24 @@ go run ./cmd/viewer
 go run ./cmd/viewer -live
 go run ./cmd/viewer -live -once
 
+# 模拟盘冒烟：主网 mark 定价，开平一笔极小仓（不真下单）
+go run ./cmd/paper -smoke -symbol BTCUSDT -qty 0.001 -leverage 5
+
+# 用 ingest 缓存定价（无网或离线）
+go run ./cmd/paper -from-cache -smoke -symbol ETHUSDT -qty 0.01
+
+# 手动开仓 / 平仓
+go run ./cmd/paper -symbol BTCUSDT -side buy -qty 0.001 -leverage 5
+go run ./cmd/paper -symbol BTCUSDT -close
+
 # 指定配置 / 报价文件
 go run ./cmd/ingest -config configs/default.yaml -quotes data/latest_quotes.json
 go run ./cmd/viewer -config configs/default.yaml -quotes data/latest_quotes.json
 ```
 
 `ingest` 将最新 mark / kline / tick 写入 `data/latest_quotes.json`；`viewer` 默认轮询该文件刷新终端。断线时 Binance 适配器会指数退避重连（1s→30s），日志走 `slog`。
+
+`paper` 用主网 mark（或缓存）做**纯模拟**成交：手续费默认 0.04% taker、滑点 4 bps；成交与权益快照落在 `data/paper/`（`fills.jsonl` / `equity.jsonl` / `latest_equity.json`）。回撤 ≥20% 时禁止新开仓；杠杆上限默认 100x。
 
 ## 配置键（`configs/default.yaml`）
 
@@ -40,7 +52,10 @@ go run ./cmd/viewer -config configs/default.yaml -quotes data/latest_quotes.json
 | `symbols` | `BTCUSDT`, `ETHUSDT` | 一期永续交易对 |
 | `paper.initial_equity_usdt` | `500` | 模拟盘初始资金 |
 | `paper.max_leverage` | `100` | 杠杆上限（风控仍强制总回撤） |
+| `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
+| `paper.slippage_bps` | `4` | 单向滑点（基点） |
 | `risk.max_drawdown_pct` | `20` | 相对峰值最大回撤；触及后只平不开 |
+| `risk.warn_drawdown_pct` | `12` | 回撤预警阈值（不硬拦） |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |
 
 密钥：一期公有行情 + 纯模拟盘不需要；日后 Testnet 真下单再补。
@@ -53,9 +68,11 @@ internal/exchange                # Venue 接口（MarketDataFeed / OrderRouter /
 internal/exchange/binance        # USDT-M 公开 WS（mark / kline / aggTrade + 重连）
 internal/exchange/usstock        # 美股占位（仅 README）
 internal/market                  # 内存 Cache + JSON FileStore
-internal/paper|strategy|risk|summary|review
+internal/paper                   # 模拟账户、市价撮合、费用/滑点、OrderRouter
+internal/risk                    # 回撤 / 杠杆硬约束
+internal/strategy                # 策略接口 + manual 占位
 configs/                         # YAML
-data/                            # 本地落盘（gitignore），含 latest_quotes.json
+data/                            # 本地落盘（gitignore），含 latest_quotes.json、paper/
 ```
 
 ## 一期进度
@@ -64,9 +81,13 @@ data/                            # 本地落盘（gitignore），含 latest_quot
 - [x] BTC/ETH mark price + 1m kline（可选 5m / aggTrade）
 - [x] 断线退避重连 + slog
 - [x] 本地最新报价缓存（内存 + JSON）；`ingest` / `viewer` 可跑
-- [ ] 模拟盘撮合、策略、风控、日终复盘（后续）
+- [x] 模拟盘：账户/仓位、市价开平、费用+滑点、已实现/未实现 PnL
+- [x] 风控：回撤 ≥20% 禁开仓；杠杆上限
+- [x] `OrderRouter` 纸交易实现；策略接口 + manual 占位
+- [x] `cmd/paper` 实盘 mark 冒烟开平
+- [ ] 日终总结 / 复盘回放 CLI（后续）
 
-**明确不做（一期）**：实盘下单、美股行情/券商、Testnet 真下单。
+**明确不做（一期）**：实盘下单、美股行情/券商、Testnet 真下单、新闻驱动策略。
 
 ## 美股预留（Phase 2+）
 

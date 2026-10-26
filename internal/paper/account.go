@@ -1,0 +1,229 @@
+package paper
+
+import (
+	"sync"
+	"time"
+
+	"ai-trade/internal/exchange"
+
+	"github.com/shopspring/decimal"
+)
+
+// PositionSide is the one-way position direction.
+type PositionSide string
+
+const (
+	PosLong  PositionSide = "long"
+	PosShort PositionSide = "short"
+)
+
+// Position is a one-way simulated futures position (cross margin, simplified).
+type Position struct {
+	Symbol        exchange.Symbol `json:"symbol"`
+	Side          PositionSide    `json:"side"`
+	Qty           decimal.Decimal `json:"qty"`
+	EntryPrice    decimal.Decimal `json:"entry_price"`
+	Leverage      int             `json:"leverage"`
+	Margin        decimal.Decimal `json:"margin"`
+	UnrealizedPnL decimal.Decimal `json:"unrealized_pnl"`
+	RealizedPnL   decimal.Decimal `json:"realized_pnl"` // cumulative for this symbol lifetime in account
+	MarkPrice     decimal.Decimal `json:"mark_price"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+// Direction returns +1 for long, -1 for short.
+func (p Position) Direction() int64 {
+	if p.Side == PosShort {
+		return -1
+	}
+	return 1
+}
+
+// Account is the paper wallet + positions ledger.
+type Account struct {
+	mu sync.RWMutex
+
+	InitialEquity decimal.Decimal
+	Balance       decimal.Decimal // wallet USDT after fees and realized PnL
+	PeakEquity    decimal.Decimal
+	RealizedPnL   decimal.Decimal // account-level cumulative realized
+	Positions     map[exchange.Symbol]*Position
+	Marks         map[exchange.Symbol]decimal.Decimal
+	UpdatedAt     time.Time
+}
+
+// NewAccount creates a funded paper account.
+func NewAccount(initialEquity decimal.Decimal) *Account {
+	if initialEquity.LessThanOrEqual(decimal.Zero) {
+		initialEquity = decimal.NewFromInt(500)
+	}
+	now := time.Now()
+	return &Account{
+		InitialEquity: initialEquity,
+		Balance:       initialEquity,
+		PeakEquity:    initialEquity,
+		RealizedPnL:   decimal.Zero,
+		Positions:     make(map[exchange.Symbol]*Position),
+		Marks:         make(map[exchange.Symbol]decimal.Decimal),
+		UpdatedAt:     now,
+	}
+}
+
+// Snapshot is a read-only view of account equity state.
+type Snapshot struct {
+	Balance       string            `json:"balance"`
+	Equity        string            `json:"equity"`
+	UnrealizedPnL string            `json:"unrealized_pnl"`
+	RealizedPnL   string            `json:"realized_pnl"`
+	UsedMargin    string            `json:"used_margin"`
+	Available     string            `json:"available"`
+	PeakEquity    string            `json:"peak_equity"`
+	DrawdownPct   string            `json:"drawdown_pct"`
+	InitialEquity string            `json:"initial_equity"`
+	Positions     []PositionView    `json:"positions"`
+	Marks         map[string]string `json:"marks"`
+	UpdatedAt     time.Time         `json:"updated_at"`
+}
+
+// PositionView is JSON-friendly position data.
+type PositionView struct {
+	Symbol        string `json:"symbol"`
+	Side          string `json:"side"`
+	Qty           string `json:"qty"`
+	EntryPrice    string `json:"entry_price"`
+	Leverage      int    `json:"leverage"`
+	Margin        string `json:"margin"`
+	UnrealizedPnL string `json:"unrealized_pnl"`
+	RealizedPnL   string `json:"realized_pnl"`
+	MarkPrice     string `json:"mark_price"`
+}
+
+// Equity returns balance + unrealized PnL. Caller must hold lock or use Snapshot helpers.
+func (a *Account) equityLocked() decimal.Decimal {
+	return a.Balance.Add(a.unrealizedLocked())
+}
+
+func (a *Account) unrealizedLocked() decimal.Decimal {
+	sum := decimal.Zero
+	for _, p := range a.Positions {
+		sum = sum.Add(p.UnrealizedPnL)
+	}
+	return sum
+}
+
+func (a *Account) usedMarginLocked() decimal.Decimal {
+	sum := decimal.Zero
+	for _, p := range a.Positions {
+		sum = sum.Add(p.Margin)
+	}
+	return sum
+}
+
+func (a *Account) drawdownPctLocked() decimal.Decimal {
+	eq := a.equityLocked()
+	if a.PeakEquity.LessThanOrEqual(decimal.Zero) {
+		return decimal.Zero
+	}
+	if eq.GreaterThanOrEqual(a.PeakEquity) {
+		return decimal.Zero
+	}
+	return a.PeakEquity.Sub(eq).Div(a.PeakEquity).Mul(decimal.NewFromInt(100))
+}
+
+func (a *Account) trackPeakLocked() {
+	eq := a.equityLocked()
+	if eq.GreaterThan(a.PeakEquity) {
+		a.PeakEquity = eq
+	}
+	a.UpdatedAt = time.Now()
+}
+
+// SetMark updates the mark for a symbol and refreshes unrealized PnL.
+func (a *Account) SetMark(symbol exchange.Symbol, mark decimal.Decimal) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.Marks[symbol] = mark
+	if p, ok := a.Positions[symbol]; ok {
+		p.MarkPrice = mark
+		dir := decimal.NewFromInt(p.Direction())
+		p.UnrealizedPnL = mark.Sub(p.EntryPrice).Mul(p.Qty).Mul(dir)
+		p.UpdatedAt = time.Now()
+	}
+	a.trackPeakLocked()
+}
+
+// Equity returns current equity (balance + unrealized).
+func (a *Account) Equity() decimal.Decimal {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.equityLocked()
+}
+
+// DrawdownPct returns current drawdown vs peak as a percent (0–100 scale).
+func (a *Account) DrawdownPct() decimal.Decimal {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.drawdownPctLocked()
+}
+
+// Peak returns peak equity.
+func (a *Account) Peak() decimal.Decimal {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.PeakEquity
+}
+
+// Position returns a copy of the position if present.
+func (a *Account) Position(symbol exchange.Symbol) (Position, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	p, ok := a.Positions[symbol]
+	if !ok || p == nil {
+		return Position{}, false
+	}
+	return *p, true
+}
+
+// Snapshot builds a JSON-friendly equity snapshot.
+func (a *Account) Snapshot() Snapshot {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	eq := a.equityLocked()
+	unreal := a.unrealizedLocked()
+	used := a.usedMarginLocked()
+	avail := eq.Sub(used)
+	if avail.IsNegative() {
+		avail = decimal.Zero
+	}
+	snap := Snapshot{
+		Balance:       a.Balance.StringFixed(8),
+		Equity:        eq.StringFixed(8),
+		UnrealizedPnL: unreal.StringFixed(8),
+		RealizedPnL:   a.RealizedPnL.StringFixed(8),
+		UsedMargin:    used.StringFixed(8),
+		Available:     avail.StringFixed(8),
+		PeakEquity:    a.PeakEquity.StringFixed(8),
+		DrawdownPct:   a.drawdownPctLocked().StringFixed(4),
+		InitialEquity: a.InitialEquity.StringFixed(8),
+		Positions:     make([]PositionView, 0, len(a.Positions)),
+		Marks:         make(map[string]string, len(a.Marks)),
+		UpdatedAt:     a.UpdatedAt,
+	}
+	for sym, m := range a.Marks {
+		snap.Marks[string(sym)] = m.String()
+	}
+	for _, p := range a.Positions {
+		snap.Positions = append(snap.Positions, PositionView{
+			Symbol:        string(p.Symbol),
+			Side:          string(p.Side),
+			Qty:           p.Qty.String(),
+			EntryPrice:    p.EntryPrice.String(),
+			Leverage:      p.Leverage,
+			Margin:        p.Margin.StringFixed(8),
+			UnrealizedPnL: p.UnrealizedPnL.StringFixed(8),
+			RealizedPnL:   p.RealizedPnL.StringFixed(8),
+			MarkPrice:     p.MarkPrice.String(),
+		})
+	}
+	return snap
+}

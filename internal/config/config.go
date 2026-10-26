@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.2.0-market"
+const Version = "0.3.0-paper"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -27,10 +27,15 @@ type MarketConfig struct {
 type PaperConfig struct {
 	InitialEquityUSDT float64 `yaml:"initial_equity_usdt"`
 	MaxLeverage       int     `yaml:"max_leverage"`
+	// TakerFeeRate e.g. 0.0004 = 0.04%
+	TakerFeeRate float64 `yaml:"taker_fee_rate"`
+	// SlippageBPS one-way slippage in basis points (e.g. 4)
+	SlippageBPS float64 `yaml:"slippage_bps"`
 }
 
 type RiskConfig struct {
-	MaxDrawdownPct float64 `yaml:"max_drawdown_pct"`
+	MaxDrawdownPct  float64 `yaml:"max_drawdown_pct"`
+	WarnDrawdownPct float64 `yaml:"warn_drawdown_pct"`
 }
 
 type TimezoneConfig struct {
@@ -46,9 +51,12 @@ func Default() Root {
 		Paper: PaperConfig{
 			InitialEquityUSDT: 500,
 			MaxLeverage:       100,
+			TakerFeeRate:      0.0004,
+			SlippageBPS:       4,
 		},
 		Risk: RiskConfig{
-			MaxDrawdownPct: 20,
+			MaxDrawdownPct:  20,
+			WarnDrawdownPct: 12,
 		},
 		Timezone: TimezoneConfig{
 			DayCut: "local",
@@ -99,8 +107,17 @@ func applyDefaults(cfg *Root) {
 	if cfg.Paper.MaxLeverage == 0 {
 		cfg.Paper.MaxLeverage = 100
 	}
+	if cfg.Paper.TakerFeeRate == 0 {
+		cfg.Paper.TakerFeeRate = 0.0004
+	}
+	if cfg.Paper.SlippageBPS == 0 {
+		cfg.Paper.SlippageBPS = 4
+	}
 	if cfg.Risk.MaxDrawdownPct == 0 {
 		cfg.Risk.MaxDrawdownPct = 20
+	}
+	if cfg.Risk.WarnDrawdownPct == 0 {
+		cfg.Risk.WarnDrawdownPct = 12
 	}
 	if cfg.Timezone.DayCut == "" {
 		cfg.Timezone.DayCut = "local"

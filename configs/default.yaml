@@ -11,10 +11,14 @@ symbols:
 paper:
   initial_equity_usdt: 500
   max_leverage: 100
+  # Conservative Phase-1 assumptions (aligned with plan §5)
+  taker_fee_rate: 0.0004   # 0.04%
+  slippage_bps: 4          # 4 bps one-way
 
 risk:
   # Hard stop: relative peak drawdown; block new opens when breached
   max_drawdown_pct: 20
+  warn_drawdown_pct: 12
 
 timezone:
   # Daily cut uses the machine local timezone
