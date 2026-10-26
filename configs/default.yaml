@@ -1,0 +1,21 @@
+# ai-trade Phase 1 defaults — Binance USDT-M public RO market data + paper account
+
+market:
+  # Mainnet public read-only WebSocket (no trading API key required)
+  id: binance_usdm_mainnet_public
+
+symbols:
+  - BTCUSDT
+  - ETHUSDT
+
+paper:
+  initial_equity_usdt: 500
+  max_leverage: 100
+
+risk:
+  # Hard stop: relative peak drawdown; block new opens when breached
+  max_drawdown_pct: 20
+
+timezone:
+  # Daily cut uses the machine local timezone
+  day_cut: local
