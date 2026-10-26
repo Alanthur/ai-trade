@@ -3,8 +3,10 @@ package strategy
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"ai-trade/internal/config"
+	"ai-trade/internal/exchange"
 )
 
 // KnownNames lists replaceable short-horizon paper strategies.
@@ -15,6 +17,11 @@ var KnownNames = []string{
 	"range_breakout",
 	"poly_news",
 	"manual",
+}
+
+// LossNotifier is optionally implemented by strategies that pause after losing closes.
+type LossNotifier interface {
+	NotifyLoss(symbol exchange.Symbol, at time.Time)
 }
 
 // NewFromConfig builds one strategy from a StrategyConfig entry.
@@ -30,24 +37,33 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 		}), nil
 	case "tick_momentum", "momentum", "agg_momentum":
 		return NewTickMomentum(TickMomentumConfig{
-			Qty:         cfg.Qty,
-			Leverage:    cfg.Leverage,
-			TickWindow:  cfg.TickWindow,
-			MomentumBPS: cfg.MomentumBPS,
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			TickWindow:        cfg.TickWindow,
+			MomentumBPS:       cfg.MomentumBPS,
+			CooldownSec:        cfg.CooldownSec,
+			LossCooldownSec:    cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "mean_reversion", "meanrev", "mr":
 		return NewMeanReversion(MeanReversionConfig{
-			Qty:          cfg.Qty,
-			Leverage:     cfg.Leverage,
-			MarkWindow:   cfg.MarkWindow,
-			ReversionBPS: cfg.ReversionBPS,
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			MarkWindow:        cfg.MarkWindow,
+			ReversionBPS:      cfg.ReversionBPS,
+			CooldownSec:        cfg.CooldownSec,
+			LossCooldownSec:    cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "range_breakout", "breakout", "range":
 		return NewRangeBreakout(RangeBreakoutConfig{
-			Qty:         cfg.Qty,
-			Leverage:    cfg.Leverage,
-			RangeBars:   cfg.RangeBars,
-			BreakoutBPS: cfg.BreakoutBPS,
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			RangeBars:         cfg.RangeBars,
+			BreakoutBPS:       cfg.BreakoutBPS,
+			CooldownSec:        cfg.CooldownSec,
+			LossCooldownSec:    cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "poly_news", "poly", "news_poly":
 		return NewPolyNews(PolyNewsConfig{

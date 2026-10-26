@@ -20,7 +20,7 @@ func TestEvaluateAlignedBullish(t *testing.T) {
 	if d.Bias != BiasLong || !d.Aligned {
 		t.Fatalf("%+v", d)
 	}
-	if !d.Enabled["poly_news"] || d.Weights["poly_news"] < 1 {
+	if !d.Enabled["poly_news"] || d.Weights["poly_news"] <= 0 {
 		t.Fatalf("poly_news not enabled: %+v", d)
 	}
 	if d.SizeMultiplier < 1 {
@@ -36,5 +36,31 @@ func TestEvaluateNeutral(t *testing.T) {
 	}
 	if d.Enabled["poly_news"] {
 		t.Fatal("poly_news should be off when neutral")
+	}
+}
+
+func TestEvaluateConflictDampens(t *testing.T) {
+	p := Policy{Cfg: DefaultConfig()}
+	items := []news.Item{
+		{Headline: "Bitcoin surges", Score: 0.5, Sentiment: news.Bullish},
+	}
+	markets := []polymarket.Market{
+		{ID: "1", Title: "Bitcoin crash below 10k?", YesPrice: 0.2, Volume: 2e6},
+	}
+	d := p.Evaluate(items, markets)
+	if !d.Conflict {
+		t.Fatalf("want conflict, got %+v", d)
+	}
+	if d.Bias != BiasNeutral {
+		t.Fatalf("conflict should force neutral bias, got %+v", d)
+	}
+	if d.Enabled["poly_news"] {
+		t.Fatal("poly_news should be off on conflict")
+	}
+	if d.SizeMultiplier > p.Cfg.SizeMultMin+0.01 && d.SizeMultiplier > 0.8 {
+		// dampened toward min; allow some room above min
+		if d.SizeMultiplier >= 1.0 {
+			t.Fatalf("size should be dampened, got %v", d.SizeMultiplier)
+		}
 	}
 }

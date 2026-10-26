@@ -94,18 +94,28 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 |------|--------|----------|----------|
 | `ma_crossover` | 收盘 1m | 快/慢 SMA 金叉多、死叉空 | `fast_period`, `slow_period`, `qty`, `leverage` |
 | `tick_momentum` | aggTrade | 近 N 笔 tick 涨跌超阈值跟方向 | `tick_window`, `momentum_bps`, `qty`, `leverage` |
-| `mean_reversion` | mark | 相对短窗 SMA 偏离过大则反向 fade | `mark_window`, `reversion_bps`, `qty`, `leverage` |
-| `range_breakout` | 收盘 1m | 突破近 N 根高低点（可加 bps 缓冲） | `range_bars`, `breakout_bps`, `qty`, `leverage` |
+| `mean_reversion` | mark | 相对短窗 SMA 偏离过大则反向 fade；**仅震荡 regime** | `mark_window`, `reversion_bps`, `cooldown_sec`, `qty`, `leverage` |
+| `range_breakout` | 收盘 1m | 突破近 N 根高低点；**仅趋势 regime** | `range_bars`, `breakout_bps`, `cooldown_sec`, `qty`, `leverage` |
+| `tick_momentum` | aggTrade | 近 N 笔 tick 涨跌超阈值跟方向；**仅趋势 regime** | `tick_window`, `momentum_bps`, `cooldown_sec`, `qty`, `leverage` |
 | `poly_news` | steering | 新闻情绪与 Polymarket YES 赔率对齐时开/翻 Binance 纸永续 | `qty`, `leverage` |
 | `manual` | — | 无自动信号（调试用） | — |
+
+### Regime / 成本 / Funding（0.11）
+
+- **Regime 门控**：双均线分离 + 价格相对慢均（Coinquant ADX>25 代理）。强趋势关闭/削弱 `mean_reversion`；震荡削弱纯动量/突破。
+- **减无效交易**：提高 `reversion_bps` / `momentum_bps` / `breakout_bps`，加 `cooldown_sec` 与亏损后 `loss_cooldown_sec`（文献：短周期毛利常 < taker 往返成本）。
+- **非对称出场**：`stop_loss_abs_pnl_usdt`（默认 8）可在低于 `min_close` 时仍切亏损；`take_profit_abs_pnl_usdt`（默认 18）让利润侧更宽。`min_close_abs_pnl_usdt=10` 仍挡 scratch。
+- **Funding**：公开 REST `premiumIndex`（无 key）轮询；`|funding| ≥ pause_funding_abs` 时暂停逆资金费方向的新开仓。
+- **硬风控**：全池回撤 ≤20% 不变。**不保证盈利**。
 
 ### 转向（steering）如何工作
 
 1. 聚合新闻标题关键词分数（或 CryptoPanic 投票）→ `bullish` / `bearish` / `neutral`
 2. 对关键词相关的未关闭 Polymarket 市场做成交量加权 YES 均价
 3. 映射为：`bias`、`size_multiplier`、各策略 `enabled` / `weights`
-   - 偏多/偏空时抬高 `tick_momentum` / `range_breakout`，压低 `mean_reversion`
-   - **仅当新闻与 Polymarket 同向对齐**时启用 `poly_news`
+   - 偏多/偏空时抬高 `tick_momentum` / `range_breakout` / `ma_crossover`，压低 `mean_reversion`
+   - 新闻与 Polymarket **冲突** → 强制中性并 dampen 仓位；**仅对齐**时启用 `poly_news`
+   - 叠加 2026-10-26 `by_strategy` 表现先验（MR 手续费拖累 → 降权）
 4. daemon 下单时按 weight × size_multiplier 缩放 `qty`（仍走纸账户）
 
 **诚实说明**：RSS/API 有分钟级延迟；关键词情绪很吵；Polymarket「上涨」类问题与永续方向并非一一对应。一期只用于纸交易实验，不要当实盘信号。
@@ -121,10 +131,15 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
 | `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限；`0` 关闭。YAML 可显式写 `0` |
+| `paper.stop_loss_abs_pnl_usdt` | `8` | 亏损侧可低于 min_close 仍平；`0` 关闭 |
+| `paper.take_profit_abs_pnl_usdt` | `18` | 未实现 ≥ 此值强制止盈；`0` 关闭 |
+| `paper.pause_funding_abs` | `0.0005` | `\|funding\|` 达阈值时暂停逆势开仓；`0` 关闭 |
+| `paper.funding_poll_sec` | `60` | 公开 premiumIndex 轮询秒数 |
 | `paper.min_open_move_usdt` | `10` | 开仓：按保证金×杠杆放大 qty 后要求 `move_usdt` 下限；`0` 关闭。策略级可覆盖 |
 | `strategies[].leverage` | `100` | 开仓杠杆（≤ `paper.max_leverage`）；用于算 `max_qty≈avail×lev/mark`，勿再默认成 5x |
+| `strategies[].cooldown_sec` | 见 YAML | 同品种信号冷却；亏损另加 `loss_cooldown_sec` |
 | `paper.min_open_target_pnl_usdt` | `0` | （旧）可选 soft size-up 目标；默认关闭。勿与 move 门槛混淆 |
-| `paper.min_edge_bps` | `10` | soft size-up / `poly_news` 开仓波动代理（基点） |
+| `paper.min_edge_bps` | `12` | soft size-up / `poly_news` 开仓波动代理（基点） |
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |
 | `risk.warn_drawdown_pct` | `12` | 回撤预警阈值 |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |
@@ -213,14 +228,19 @@ data/reviews/                # 日终复盘
 - [x] `-review-now` / `-smoke-schedule` / `-smoke`（多策略）
 - [x] 新闻驱动转向 + Polymarket 公开赔率（纸交易；`-smoke-signals`）
 - [x] 开/平仓最低约 10 USDT 经济意义门槛（YAML 可配；`-smoke` 临时关闭）
+- [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
 
-### 重启常驻 daemon（使门槛生效）
+### 重启常驻 daemon
 
 ```powershell
-# 停掉旧进程后：
+# 开发者/Agent 改完后应自动停旧进程并后台拉起；手动等价：
 go build ./...
+# 按命令行匹配结束旧 aitrade / go run ./cmd/aitrade（勿误杀无关 go）
 go run ./cmd/aitrade -config configs/default.yaml
+# 日志可重定向：*> data/aitrade.log
 ```
+
+详细复盘与文献引用见 Project docs：`strategy-optimize-2026-10-26.md`。
 
 **明确不做（一期）**：实盘下单、Polymarket 真下单、美股、Testnet 真下单、LLM 摘要（可后续小钩子）、AI 训练、真·微秒级托管 HFT 基建。
 

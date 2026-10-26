@@ -34,7 +34,10 @@ const (
 type MarkPrice struct {
 	Symbol    Symbol    `json:"symbol"`
 	Price     string    `json:"price"` // decimal string to avoid float drift at the boundary
-	EventTime time.Time `json:"event_time"`
+	// FundingRate is the current perpetual funding rate as a decimal string when the
+	// venue provides it on the mark stream (Binance WS field "r"); empty if unknown.
+	FundingRate string    `json:"funding_rate,omitempty"`
+	EventTime   time.Time `json:"event_time"`
 }
 
 // KlineInterval is a bar size such as "1m" / "5m".

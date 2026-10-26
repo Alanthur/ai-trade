@@ -87,9 +87,10 @@ func (f *Feed) SubscribeMarkPrice(ctx context.Context, symbols []exchange.Symbol
 			err := f.runReconnect(ctx, "markPrice:"+string(sym), func() (doneC, stopC chan struct{}, err error) {
 				return futures.WsMarkPriceServe(string(sym), func(ev *futures.WsMarkPriceEvent) {
 					mp := exchange.MarkPrice{
-						Symbol:    exchange.Symbol(ev.Symbol),
-						Price:     ev.MarkPrice,
-						EventTime: msTime(ev.Time),
+						Symbol:      exchange.Symbol(ev.Symbol),
+						Price:       ev.MarkPrice,
+						FundingRate: ev.FundingRate,
+						EventTime:   msTime(ev.Time),
 					}
 					select {
 					case out <- mp:

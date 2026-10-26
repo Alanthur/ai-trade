@@ -70,6 +70,7 @@ func TestEvaluateOpenMoveGatePolyNewsUsesEdgeProxy(t *testing.T) {
 func TestMeanReversionSetsMoveFrac(t *testing.T) {
 	s := NewMeanReversion(MeanReversionConfig{
 		Qty: "0.001", Leverage: 5, MarkWindow: 5, ReversionBPS: 10,
+		CooldownSec: -1, LossCooldownSec: -1, DisableRegimeGate: true,
 	})
 	s.SeedMarks("ETHUSDT", []float64{100, 100, 100, 100})
 	sigs, err := s.OnMark(context.Background(), exchange.MarkPrice{Symbol: "ETHUSDT", Price: "100.20"})
@@ -88,6 +89,7 @@ func TestMeanReversionSetsMoveFrac(t *testing.T) {
 func TestTickMomentumSetsMoveFrac(t *testing.T) {
 	s := NewTickMomentum(TickMomentumConfig{
 		Qty: "0.001", Leverage: 5, TickWindow: 5, MomentumBPS: 10,
+		CooldownSec: -1, LossCooldownSec: -1, DisableRegimeGate: true,
 	})
 	base := 100.0
 	seed := make([]float64, 4)
@@ -109,6 +111,7 @@ func TestTickMomentumSetsMoveFrac(t *testing.T) {
 func TestRangeBreakoutMoveIsDistanceTimesQty(t *testing.T) {
 	s := NewRangeBreakout(RangeBreakoutConfig{
 		Qty: "0.001", Leverage: 5, RangeBars: 3, BreakoutBPS: 0,
+		CooldownSec: -1, LossCooldownSec: -1, DisableRegimeGate: true,
 	})
 	s.SeedBars("BTCUSDT",
 		[]float64{101, 102, 103},

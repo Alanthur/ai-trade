@@ -27,17 +27,35 @@ type Config struct {
 	SizeMultMin     float64
 	SizeMultMax     float64
 	AlignBoost      float64 // extra size when news+poly agree
+	// ConflictDamp reduces size_multiplier when news and poly oppose (default 0.55).
+	ConflictDamp float64
+	// PerformancePriors scale base weights from recent by_strategy expectancy
+	// (e.g. 2026-10-26: mean_reversion fee bleed → lower prior).
+	PerformancePriors map[string]float64
 }
 
 // DefaultConfig returns conservative paper-trading defaults.
+// Priors reflect 2026-10-26 paper review: mean_reversion dominated fills/fees with
+// flat expectancy; directional books traded little — tilt away from MR overtrading.
 func DefaultConfig() Config {
 	return Config{
-		MinNewsAbsScore: 0.12,
-		PolyYesBullish:  0.55,
-		PolyYesBearish:  0.45,
-		SizeMultMin:     0.5,
-		SizeMultMax:     1.5,
-		AlignBoost:      0.25,
+		MinNewsAbsScore: 0.15,
+		PolyYesBullish:  0.58,
+		PolyYesBearish:  0.42,
+		SizeMultMin:     0.4,
+		SizeMultMax:     1.35,
+		AlignBoost:      0.2,
+		ConflictDamp:    0.55,
+		PerformancePriors: map[string]float64{
+			// 2026-10-26: MR 32 fills / 6.43 fees / -0.52 PnL → cut hard
+			"mean_reversion": 0.45,
+			// sparse losers; keep modest until more sample
+			"tick_momentum": 0.95,
+			"range_breakout": 1.05,
+			"ma_crossover":   1.15,
+			"poly_news":      0.85,
+			"manual":         1.0,
+		},
 	}
 }
 
@@ -51,6 +69,7 @@ type Decision struct {
 	PolyYesAvg     float64            `json:"poly_yes_avg"`
 	PolyTag        news.Sentiment     `json:"poly_tag"`
 	Aligned        bool               `json:"aligned"`
+	Conflict       bool               `json:"conflict"`
 	Enabled        map[string]bool    `json:"enabled"`
 	Weights        map[string]float64 `json:"weights"`
 	Reasons        []string           `json:"reasons"`
@@ -69,6 +88,9 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 	if cfg.SizeMultMin <= 0 {
 		cfg = DefaultConfig()
 	}
+	if cfg.ConflictDamp <= 0 || cfg.ConflictDamp > 1 {
+		cfg.ConflictDamp = 0.55
+	}
 	now := time.Now().UTC()
 	newsScore := news.AggregateScore(items)
 	newsTag := news.TagFromScore(newsScore)
@@ -79,6 +101,7 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 
 	polyAvg, polyTag, polyN := polyImplied(markets, cfg)
 	aligned := false
+	conflict := false
 	bias := BiasNeutral
 	reasons := []string{}
 
@@ -91,6 +114,14 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 		bias = BiasShort
 		aligned = true
 		reasons = append(reasons, "news+polymarket both bearish")
+	case newsTag == news.Bullish && polyTag == news.Bearish:
+		conflict = true
+		bias = BiasNeutral
+		reasons = append(reasons, "news bullish vs polymarket bearish → dampen size, stay neutral")
+	case newsTag == news.Bearish && polyTag == news.Bullish:
+		conflict = true
+		bias = BiasNeutral
+		reasons = append(reasons, "news bearish vs polymarket bullish → dampen size, stay neutral")
 	case newsTag == news.Bullish && polyTag != news.Bearish:
 		bias = BiasLong
 		reasons = append(reasons, "news bullish (poly not opposing)")
@@ -110,13 +141,17 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 	size := 1.0
 	switch bias {
 	case BiasLong, BiasShort:
-		size = 1.0 + abs(newsScore)*0.4
+		size = 1.0 + abs(newsScore)*0.35
 		if polyTag != news.Neutral && polyN > 0 {
-			size += abs(polyAvg-0.5) * 0.6
+			size += abs(polyAvg-0.5) * 0.5
 		}
 		if aligned {
 			size += cfg.AlignBoost
 		}
+	}
+	if conflict {
+		size *= cfg.ConflictDamp
+		reasons = append(reasons, fmt.Sprintf("conflict damp x%.2f", cfg.ConflictDamp))
 	}
 	if size < cfg.SizeMultMin {
 		size = cfg.SizeMultMin
@@ -125,7 +160,7 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 		size = cfg.SizeMultMax
 	}
 
-	enabled, weights := strategyMap(bias, aligned)
+	enabled, weights := strategyMap(bias, aligned, conflict, cfg.PerformancePriors)
 	return Decision{
 		At:             now,
 		Bias:           bias,
@@ -135,6 +170,7 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 		PolyYesAvg:     polyAvg,
 		PolyTag:        polyTag,
 		Aligned:        aligned,
+		Conflict:       conflict,
 		Enabled:        enabled,
 		Weights:        weights,
 		Reasons:        reasons,
@@ -184,7 +220,7 @@ func isDirectionalUp(title string) bool {
 	return false
 }
 
-func strategyMap(bias Bias, aligned bool) (map[string]bool, map[string]float64) {
+func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (map[string]bool, map[string]float64) {
 	enabled := map[string]bool{
 		"ma_crossover":   true,
 		"tick_momentum":  true,
@@ -203,22 +239,42 @@ func strategyMap(bias Bias, aligned bool) (map[string]bool, map[string]float64) 
 	}
 	switch bias {
 	case BiasLong, BiasShort:
-		weights["tick_momentum"] = 1.35
-		weights["range_breakout"] = 1.2
-		weights["mean_reversion"] = 0.7
-		weights["ma_crossover"] = 1.0
+		// Directional regime: favour momentum/breakout/MA; cut MR (trend fades fail).
+		weights["tick_momentum"] = 1.45
+		weights["range_breakout"] = 1.3
+		weights["mean_reversion"] = 0.35
+		weights["ma_crossover"] = 1.2
 		if aligned {
-			weights["poly_news"] = 1.0
+			weights["poly_news"] = 1.1
 			enabled["poly_news"] = true
 		} else {
 			weights["poly_news"] = 0.0
 			enabled["poly_news"] = false
 		}
 	default:
-		weights["mean_reversion"] = 1.15
-		weights["tick_momentum"] = 0.85
+		// Chop / neutral: favour mean reversion modestly but keep prior damp from fee bleed day.
+		weights["mean_reversion"] = 0.95
+		weights["tick_momentum"] = 0.65
+		weights["range_breakout"] = 0.75
+		weights["ma_crossover"] = 1.0
 		enabled["poly_news"] = false
 		weights["poly_news"] = 0
+	}
+	if conflict {
+		// Conflicting external signals: shrink poly and cut aggressive books.
+		enabled["poly_news"] = false
+		weights["poly_news"] = 0
+		weights["tick_momentum"] *= 0.7
+		weights["range_breakout"] *= 0.7
+		weights["mean_reversion"] *= 0.7
+	}
+	for k, p := range priors {
+		if p <= 0 {
+			continue
+		}
+		if _, ok := weights[k]; ok {
+			weights[k] *= p
+		}
 	}
 	return enabled, weights
 }

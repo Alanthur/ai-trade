@@ -55,6 +55,7 @@ type Engine struct {
 	maxLev     int
 	strategyID string
 	minClose   decimal.Decimal // skip reduce/close when |realized| < this (0 = off)
+	stopLoss   decimal.Decimal // allow faster loss exits when |realized| >= this even if < minClose (0 = off)
 	minOpen    decimal.Decimal // optional soft size-up target (0 = off; prefer min_open_move_usdt)
 	minEdgeBPS decimal.Decimal // assumed edge (bps) for soft size-up / poly_news proxy
 	log        *slog.Logger
@@ -75,6 +76,9 @@ type EngineConfig struct {
 	StrategyID string
 	// MinCloseAbsPnLUSDT: skip close/reduce/flip when |realized| < this (0 disables; config default 10).
 	MinCloseAbsPnLUSDT decimal.Decimal
+	// StopLossAbsPnLUSDT: when realized is a loss and |realized| >= this, allow close even if
+	// |realized| < MinCloseAbsPnLUSDT (cut losers faster than the scratch floor). 0 disables.
+	StopLossAbsPnLUSDT decimal.Decimal
 	// MinOpenTargetPnLUSDT + MinEdgeBPS: optional soft size-up within available margin (0 disables; default 0).
 	// Primary open filter is paper.min_open_move_usdt in the daemon.
 	MinOpenTargetPnLUSDT decimal.Decimal
@@ -111,6 +115,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		maxLev:      cfg.MaxLeverage,
 		strategyID:  cfg.StrategyID,
 		minClose:    cfg.MinCloseAbsPnLUSDT,
+		stopLoss:    cfg.StopLossAbsPnLUSDT,
 		minOpen:     cfg.MinOpenTargetPnLUSDT,
 		minEdgeBPS:  cfg.MinEdgeBPS,
 		log:         log,
@@ -318,21 +323,28 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	realized := gross.Sub(fee)
 
 	// Close gate: hold if |realized| is below the economic floor (avoids fee-eating scratches).
+	// Exception: stop-loss path — allow cutting a loser when |loss| >= stopLoss even if
+	// that is still below minClose (asymmetric exit; keeps minClose for scratch/profit).
 	if e.minClose.GreaterThan(decimal.Zero) && realized.Abs().LessThan(e.minClose) {
-		unreal := mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
-		action := "reduce"
-		if qty.Equal(pos.Qty) {
-			action = "close"
+		allowStop := e.stopLoss.GreaterThan(decimal.Zero) &&
+			realized.IsNegative() &&
+			realized.Abs().GreaterThanOrEqual(e.stopLoss)
+		if !allowStop {
+			unreal := mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
+			action := "reduce"
+			if qty.Equal(pos.Qty) {
+				action = "close"
+			}
+			err := &SkipCloseError{
+				Symbol:     req.Symbol,
+				AbsPnL:     realized.Abs(),
+				MinAbs:     e.minClose,
+				Unrealized: unreal,
+				Action:     action,
+			}
+			e.logSkipClose(err)
+			return exchange.OrderAck{}, err
 		}
-		err := &SkipCloseError{
-			Symbol:     req.Symbol,
-			AbsPnL:     realized.Abs(),
-			MinAbs:     e.minClose,
-			Unrealized: unreal,
-			Action:     action,
-		}
-		e.logSkipClose(err)
-		return exchange.OrderAck{}, err
 	}
 
 	// Release proportional margin.

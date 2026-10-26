@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.10.0-margin-aware-sizing"
+const Version = "0.11.0-strategy-optimize"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -49,6 +49,14 @@ type PaperConfig struct {
 	MinOpenTargetPnLUSDT *float64 `yaml:"min_open_target_pnl_usdt"`
 	// MinEdgeBPS is the assumed edge (bps) for soft size-up and poly_news open-move proxy (default 10).
 	MinEdgeBPS *float64 `yaml:"min_edge_bps"`
+	// StopLossAbsPnLUSDT: allow closing a loser when |realized| >= this even if below min_close (default 8; 0 off).
+	StopLossAbsPnLUSDT *float64 `yaml:"stop_loss_abs_pnl_usdt"`
+	// TakeProfitAbsPnLUSDT: daemon force-closes when unrealized >= this (default 18; 0 off). Asymmetric vs stop.
+	TakeProfitAbsPnLUSDT *float64 `yaml:"take_profit_abs_pnl_usdt"`
+	// PauseFundingAbs: skip new opens when |lastFundingRate| >= this (e.g. 0.0005 = 5 bps/8h). 0 disables.
+	PauseFundingAbs *float64 `yaml:"pause_funding_abs"`
+	// FundingPollSec how often to refresh public premiumIndex (default 60).
+	FundingPollSec int `yaml:"funding_poll_sec"`
 }
 
 // CloseAbsPnLFloor returns the close gate in USDT (default 10).
@@ -81,6 +89,30 @@ func (p PaperConfig) EdgeBPS() float64 {
 		return *p.MinEdgeBPS
 	}
 	return 10
+}
+
+// StopLossFloor returns stop-loss abs PnL in USDT (default 8; 0 disables).
+func (p PaperConfig) StopLossFloor() float64 {
+	if p.StopLossAbsPnLUSDT != nil {
+		return *p.StopLossAbsPnLUSDT
+	}
+	return 8
+}
+
+// TakeProfitFloor returns take-profit unrealized PnL in USDT (default 18; 0 disables).
+func (p PaperConfig) TakeProfitFloor() float64 {
+	if p.TakeProfitAbsPnLUSDT != nil {
+		return *p.TakeProfitAbsPnLUSDT
+	}
+	return 18
+}
+
+// FundingPauseAbs returns |funding| threshold to pause opens (default 0.0005; 0 disables).
+func (p PaperConfig) FundingPauseAbs() float64 {
+	if p.PauseFundingAbs != nil {
+		return *p.PauseFundingAbs
+	}
+	return 0.0005
 }
 
 func float64Ptr(v float64) *float64 { return &v }
@@ -191,6 +223,13 @@ type StrategyConfig struct {
 	RangeBars   int     `yaml:"range_bars"`
 	BreakoutBPS float64 `yaml:"breakout_bps"`
 
+	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
+	CooldownSec int `yaml:"cooldown_sec"`
+	// LossCooldownSec extra pause after a losing close (0 → strategy default; <0 disables).
+	LossCooldownSec int `yaml:"loss_cooldown_sec"`
+	// DisableRegimeGate turns off dual-MA trend/chop gating for this strategy.
+	DisableRegimeGate bool `yaml:"disable_regime_gate"`
+
 	// MinOpenMoveUSDT overrides paper.min_open_move_usdt for this strategy (nil = inherit).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
 }
@@ -225,7 +264,11 @@ func Default() Root {
 			MinCloseAbsPnLUSDT:   float64Ptr(10),
 			MinOpenMoveUSDT:      float64Ptr(10),
 			MinOpenTargetPnLUSDT: float64Ptr(0),
-			MinEdgeBPS:           float64Ptr(10),
+			MinEdgeBPS:           float64Ptr(12),
+			StopLossAbsPnLUSDT:   float64Ptr(8),
+			TakeProfitAbsPnLUSDT: float64Ptr(18),
+			PauseFundingAbs:      float64Ptr(0.0005),
+			FundingPollSec:       60,
 		},
 		Risk: RiskConfig{
 			MaxDrawdownPct:  20,
@@ -246,25 +289,25 @@ func Default() Root {
 			Name:       "ma_crossover",
 			Qty:        "0.001",
 			Leverage:   100,
-			FastPeriod: 5,
-			SlowPeriod: 20,
+			FastPeriod: 8,
+			SlowPeriod: 34,
 		},
 		Strategies: []StrategyConfig{
 			{
 				Name: "ma_crossover", Qty: "0.001", Leverage: 100,
-				FastPeriod: 5, SlowPeriod: 20,
+				FastPeriod: 8, SlowPeriod: 34,
 			},
 			{
 				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
-				TickWindow: 20, MomentumBPS: 8,
+				TickWindow: 28, MomentumBPS: 16, CooldownSec: 90, LossCooldownSec: 150,
 			},
 			{
 				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
-				MarkWindow: 30, ReversionBPS: 12,
+				MarkWindow: 45, ReversionBPS: 25, CooldownSec: 120, LossCooldownSec: 240,
 			},
 			{
 				Name: "range_breakout", Qty: "0.001", Leverage: 100,
-				RangeBars: 15, BreakoutBPS: 5,
+				RangeBars: 20, BreakoutBPS: 10, CooldownSec: 120, LossCooldownSec: 180,
 			},
 			{
 				Name: "poly_news", Qty: "0.001", Leverage: 100,
@@ -295,12 +338,12 @@ func defaultSignals() SignalsConfig {
 		Steering: SteeringConfig{
 			Enabled:         &on,
 			PollIntervalSec: 60,
-			MinNewsAbsScore: 0.12,
-			PolyYesBullish:  0.55,
-			PolyYesBearish:  0.45,
-			SizeMultMin:     0.5,
-			SizeMultMax:     1.5,
-			AlignBoost:      0.25,
+			MinNewsAbsScore: 0.15,
+			PolyYesBullish:  0.58,
+			PolyYesBearish:  0.42,
+			SizeMultMin:     0.4,
+			SizeMultMax:     1.35,
+			AlignBoost:      0.2,
 		},
 	}
 }
@@ -389,6 +432,18 @@ func mergeRoot(base, overlay Root) Root {
 	}
 	if overlay.Paper.MinEdgeBPS != nil {
 		out.Paper.MinEdgeBPS = overlay.Paper.MinEdgeBPS
+	}
+	if overlay.Paper.StopLossAbsPnLUSDT != nil {
+		out.Paper.StopLossAbsPnLUSDT = overlay.Paper.StopLossAbsPnLUSDT
+	}
+	if overlay.Paper.TakeProfitAbsPnLUSDT != nil {
+		out.Paper.TakeProfitAbsPnLUSDT = overlay.Paper.TakeProfitAbsPnLUSDT
+	}
+	if overlay.Paper.PauseFundingAbs != nil {
+		out.Paper.PauseFundingAbs = overlay.Paper.PauseFundingAbs
+	}
+	if overlay.Paper.FundingPollSec != 0 {
+		out.Paper.FundingPollSec = overlay.Paper.FundingPollSec
 	}
 	if overlay.Risk.MaxDrawdownPct != 0 {
 		out.Risk.MaxDrawdownPct = overlay.Risk.MaxDrawdownPct
@@ -530,7 +585,19 @@ func applyDefaults(cfg *Root) {
 		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(0)
 	}
 	if cfg.Paper.MinEdgeBPS == nil {
-		cfg.Paper.MinEdgeBPS = float64Ptr(10)
+		cfg.Paper.MinEdgeBPS = float64Ptr(12)
+	}
+	if cfg.Paper.StopLossAbsPnLUSDT == nil {
+		cfg.Paper.StopLossAbsPnLUSDT = float64Ptr(8)
+	}
+	if cfg.Paper.TakeProfitAbsPnLUSDT == nil {
+		cfg.Paper.TakeProfitAbsPnLUSDT = float64Ptr(18)
+	}
+	if cfg.Paper.PauseFundingAbs == nil {
+		cfg.Paper.PauseFundingAbs = float64Ptr(0.0005)
+	}
+	if cfg.Paper.FundingPollSec <= 0 {
+		cfg.Paper.FundingPollSec = 60
 	}
 	if cfg.Risk.MaxDrawdownPct == 0 {
 		cfg.Risk.MaxDrawdownPct = 20
@@ -645,28 +712,34 @@ func withStrategyDefaults(c, def StrategyConfig) StrategyConfig {
 		c.SlowPeriod = def.SlowPeriod
 	}
 	if c.TickWindow <= 0 {
-		c.TickWindow = 20
+		c.TickWindow = 28
 	}
 	if c.MomentumBPS <= 0 {
-		c.MomentumBPS = 8
+		c.MomentumBPS = 16
 	}
 	if c.MarkWindow <= 0 {
-		c.MarkWindow = 30
+		c.MarkWindow = 45
 	}
 	if c.ReversionBPS <= 0 {
-		c.ReversionBPS = 12
+		c.ReversionBPS = 25
 	}
 	if c.RangeBars <= 0 {
-		c.RangeBars = 15
+		c.RangeBars = 20
 	}
 	if c.BreakoutBPS < 0 {
-		c.BreakoutBPS = 5
+		c.BreakoutBPS = 10
 	}
 	// BreakoutBPS == 0 is valid (exact high/low break).
 	if c.BreakoutBPS == 0 && strings.EqualFold(c.Name, "range_breakout") {
 		// leave 0
 	} else if c.BreakoutBPS == 0 {
-		c.BreakoutBPS = 5
+		c.BreakoutBPS = 10
+	}
+	if c.FastPeriod <= 0 {
+		c.FastPeriod = 8
+	}
+	if c.SlowPeriod <= 0 {
+		c.SlowPeriod = 34
 	}
 	return c
 }

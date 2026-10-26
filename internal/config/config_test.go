@@ -58,10 +58,16 @@ strategies:
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
 	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 10 ||
-		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 10 {
+		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 12 {
 		t.Fatalf("defaults close=%v move=%v target=%v edge=%v",
 			cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenMoveFloor(),
 			cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
+	}
+	if cfg.Paper.StopLossFloor() != 8 || cfg.Paper.TakeProfitFloor() != 18 {
+		t.Fatalf("stop=%v tp=%v", cfg.Paper.StopLossFloor(), cfg.Paper.TakeProfitFloor())
+	}
+	if cfg.Paper.FundingPauseAbs() != 0.0005 {
+		t.Fatalf("funding pause=%v", cfg.Paper.FundingPauseAbs())
 	}
 }
 

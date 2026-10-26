@@ -79,6 +79,9 @@ type App struct {
 	minOpenMove float64
 	// Assumed edge (bps) used as poly_news move proxy when Signal.MoveKnown is false.
 	minEdgeBPS float64
+	takeProfit float64
+	stopLoss   float64
+	fundingPauseAbs float64
 
 	markCount  atomic.Int64
 	klineCount atomic.Int64
@@ -87,6 +90,10 @@ type App struct {
 
 	signals *loop.Refresher
 	sigStore *store.Store
+
+	fundingCli *binance.FundingClient
+	fundingMu  sync.Mutex
+	funding    map[exchange.Symbol]float64 // signed last funding rate
 }
 
 // New builds a daemon App (does not start I/O).
@@ -140,6 +147,10 @@ func New(opts Options) (*App, error) {
 		if err != nil {
 			return nil, fmt.Errorf("paper store %s: %w", id, err)
 		}
+		stopLoss := decimal.NewFromFloat(cfg.Paper.StopLossFloor())
+		if opts.SmokeAutoTrade {
+			stopLoss = decimal.Zero
+		}
 		engine := paper.NewEngine(paper.EngineConfig{
 			InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
 			Fees: paper.FeeConfig{
@@ -152,6 +163,7 @@ func New(opts Options) (*App, error) {
 			MaxLeverage:          cfg.Paper.MaxLeverage,
 			StrategyID:           id,
 			MinCloseAbsPnLUSDT:   minClose,
+			StopLossAbsPnLUSDT:   stopLoss,
 			MinOpenTargetPnLUSDT: minOpenTarget,
 			MinEdgeBPS:           minEdge,
 			Log:                  log,
@@ -170,17 +182,27 @@ func New(opts Options) (*App, error) {
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
 
 	app := &App{
-		opts:        opts,
-		log:         log,
-		cfg:         cfg,
-		feed:        feed,
-		cache:       cache,
-		quotes:      market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
-		books:       books,
-		pool:        pool,
-		loc:         loc,
-		minOpenMove: minOpenMove,
-		minEdgeBPS:  cfg.Paper.EdgeBPS(),
+		opts:            opts,
+		log:             log,
+		cfg:             cfg,
+		feed:            feed,
+		cache:           cache,
+		quotes:          market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
+		books:           books,
+		pool:            pool,
+		loc:             loc,
+		minOpenMove:     minOpenMove,
+		minEdgeBPS:      cfg.Paper.EdgeBPS(),
+		takeProfit:      cfg.Paper.TakeProfitFloor(),
+		stopLoss:        cfg.Paper.StopLossFloor(),
+		fundingPauseAbs: cfg.Paper.FundingPauseAbs(),
+		fundingCli:      binance.NewFundingClient(),
+		funding:         make(map[exchange.Symbol]float64),
+	}
+	if opts.SmokeAutoTrade {
+		app.takeProfit = 0
+		app.stopLoss = 0
+		app.fundingPauseAbs = 0
 	}
 	app.initSignals()
 	return app, nil
@@ -337,6 +359,13 @@ func (a *App) Run(ctx context.Context) error {
 			a.signals.Run(ctx)
 		}()
 	}
+	if a.fundingPauseAbs > 0 && a.fundingCli != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.fundingLoop(ctx)
+		}()
+	}
 
 	go func() {
 		if err := a.feed.SubscribeMarkPrice(ctx, symbols, marks); err != nil && ctx.Err() == nil {
@@ -430,6 +459,7 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 				a.log.Info("mark", "symbol", m.Symbol, "price", m.Price, "n", n)
 			}
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
+				a.maybeManageExits(ctx, m.Symbol)
 				for _, b := range a.books {
 					sigs, err := b.strat.OnMark(ctx, m)
 					a.applySignals(ctx, b, sigs, err)
@@ -515,6 +545,13 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	}
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
+		if !sig.ReduceOnly {
+			if skip, why := a.fundingBlocksOpen(sig); skip {
+				a.log.Info("skip open: funding filter",
+					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "detail", why)
+				continue
+			}
+		}
 		sized, skip := a.sizeOpenForMinMove(b, sig)
 		if skip {
 			continue
@@ -707,6 +744,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		}
 		a.orderCount.Add(1)
 		a.logTrade(b.id, ack, sig.Reason)
+		a.notifyLossIfAny(b, sym, ack)
 	}
 
 	if sig.ReduceOnly {
@@ -727,6 +765,142 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 	a.orderCount.Add(1)
 	a.logTrade(b.id, ack, sig.Reason)
 	return nil
+}
+
+func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAck) {
+	if ack.Message != "close" && ack.Message != "reduce" {
+		return
+	}
+	pnl, err := decimal.NewFromString(ack.RealizedPnL)
+	if err != nil || !pnl.IsNegative() {
+		return
+	}
+	if n, ok := b.strat.(strategy.LossNotifier); ok {
+		n.NotifyLoss(sym, time.Now())
+	}
+}
+
+// maybeManageExits force-closes when unrealized hits asymmetric TP or stop (paper).
+func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
+	tp := a.takeProfit
+	sl := a.stopLoss
+	if tp <= 0 && sl <= 0 {
+		return
+	}
+	for _, b := range a.books {
+		pos, ok := b.engine.Account().Position(sym)
+		if !ok {
+			continue
+		}
+		unreal := pos.UnrealizedPnL
+		wantClose := false
+		reason := ""
+		if tp > 0 && unreal.GreaterThanOrEqual(decimal.NewFromFloat(tp)) {
+			wantClose = true
+			reason = fmt.Sprintf("take_profit unrealized=%s >= %.2f", unreal.StringFixed(4), tp)
+		} else if sl > 0 && unreal.IsNegative() && unreal.Abs().GreaterThanOrEqual(decimal.NewFromFloat(sl)) {
+			wantClose = true
+			reason = fmt.Sprintf("stop_loss unrealized=%s abs>=%.2f", unreal.StringFixed(4), sl)
+		}
+		if !wantClose {
+			continue
+		}
+		closeSide := exchange.SideSell
+		if pos.Side != paper.PosLong {
+			closeSide = exchange.SideBuy
+		}
+		ack, err := b.router.Place(ctx, exchange.OrderRequest{
+			Symbol:     sym,
+			Side:       closeSide,
+			Type:       exchange.OrderTypeMarket,
+			Qty:        pos.Qty.String(),
+			ReduceOnly: true,
+			ClientID:   b.id + "-exit",
+		})
+		if err != nil {
+			var skip *paper.SkipCloseError
+			if errors.As(err, &skip) {
+				continue
+			}
+			a.log.Warn("exit manage failed", "strategy", b.id, "symbol", sym, "err", err)
+			continue
+		}
+		a.orderCount.Add(1)
+		a.logTrade(b.id, ack, reason)
+		a.notifyLossIfAny(b, sym, ack)
+	}
+}
+
+func (a *App) fundingLoop(ctx context.Context) {
+	sec := a.cfg.Paper.FundingPollSec
+	if sec <= 0 {
+		sec = 60
+	}
+	t := time.NewTicker(time.Duration(sec) * time.Second)
+	defer t.Stop()
+	a.refreshFunding(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.refreshFunding(ctx)
+		}
+	}
+}
+
+func (a *App) refreshFunding(ctx context.Context) {
+	if a.fundingCli == nil {
+		return
+	}
+	for _, s := range a.cfg.Symbols {
+		sym := exchange.Symbol(s)
+		idx, err := a.fundingCli.FetchPremiumIndex(ctx, sym)
+		if err != nil {
+			a.log.Debug("funding fetch", "symbol", sym, "err", err)
+			continue
+		}
+		rate := binance.ParseFundingSigned(idx.LastFundingRate)
+		a.fundingMu.Lock()
+		a.funding[sym] = rate
+		a.fundingMu.Unlock()
+		if a.fundingPauseAbs > 0 && binance.ParseFundingAbs(idx.LastFundingRate) >= a.fundingPauseAbs {
+			a.log.Info("funding elevated",
+				"symbol", sym, "rate", idx.LastFundingRate, "pause_abs", a.fundingPauseAbs)
+		}
+	}
+}
+
+// fundingBlocksOpen pauses counter-funding short-horizon opens when |funding| is extreme.
+// Positive funding → longs pay shorts: avoid opening new longs against the funding tide.
+// Negative funding → shorts pay longs: avoid opening new shorts.
+func (a *App) fundingBlocksOpen(sig strategy.Signal) (bool, string) {
+	thresh := a.fundingPauseAbs
+	if thresh <= 0 {
+		return false, ""
+	}
+	a.fundingMu.Lock()
+	rate, ok := a.funding[sig.Symbol]
+	a.fundingMu.Unlock()
+	if !ok {
+		return false, ""
+	}
+	abs := rate
+	if abs < 0 {
+		abs = -abs
+	}
+	if abs < thresh {
+		return false, ""
+	}
+	// Extreme positive funding: skip new longs (pay funding); prefer short / flat.
+	if rate >= thresh && sig.Side == exchange.SideBuy {
+		return true, fmt.Sprintf("funding=+%.6f >= %.6f blocks long", rate, thresh)
+	}
+	// Extreme negative funding: skip new shorts.
+	if rate <= -thresh && sig.Side == exchange.SideSell {
+		return true, fmt.Sprintf("funding=%.6f <= -%.6f blocks short", rate, thresh)
+	}
+	return false, ""
 }
 
 // logTrade prints a dedicated colored TRADE line (A-share PnL colors) plus a slog breadcrumb.
