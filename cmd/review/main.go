@@ -30,6 +30,8 @@ func main() {
 	smoke := flag.Bool("smoke", false, "if no fills for the day, synthesize sample paper fills then report")
 	flag.Parse()
 
+	fmt.Println("note: prefer go run ./cmd/aitrade (-review-now) as the primary daemon; review is a debug wrapper")
+
 	cfg := config.LoadOrDefault(resolvePath(*configPath))
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)

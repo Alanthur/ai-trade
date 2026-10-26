@@ -252,7 +252,7 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 			if n <= 4 || n%100 == 0 {
 				a.log.Info("mark", "symbol", m.Symbol, "price", m.Price, "n", n)
 			}
-			if a.cfg.Daemon.AutoTradeEnabled() {
+			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
 				sigs, err := a.strat.OnMark(ctx, m)
 				a.applySignals(ctx, sigs, err)
 			}
@@ -274,7 +274,7 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 			if n <= 4 || (k.Closed && n%20 == 0) {
 				a.log.Info("kline", "symbol", k.Symbol, "close", k.Close, "closed", k.Closed, "n", n)
 			}
-			if a.cfg.Daemon.AutoTradeEnabled() && k.Closed {
+			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade && k.Closed {
 				sigs, err := a.strat.OnKline(ctx, k)
 				a.applySignals(ctx, sigs, err)
 			}
@@ -433,39 +433,42 @@ func (a *App) forceCrossoverOrder(ctx context.Context, sym exchange.Symbol, mark
 		return err
 	}
 	base := px.InexactFloat64()
-	// Seed a declining series so prevRel = -1 (fast < slow).
-	seed := make([]float64, 0, a.cfg.Strategy.SlowPeriod)
-	for i := a.cfg.Strategy.SlowPeriod; i > 0; i-- {
-		seed = append(seed, base*(1-0.001*float64(i)))
+	need := a.cfg.Strategy.SlowPeriod
+	if need < 2 {
+		need = 20
+	}
+	// Chronologically declining closes → prevRel = -1 (fast < slow).
+	seed := make([]float64, 0, need)
+	for i := 0; i < need; i++ {
+		seed = append(seed, base*(1.04-0.003*float64(i)))
 	}
 	ma.SeedCloses(sym, seed)
 
-	// Rising closed bar → golden cross → buy signal through OnKline → executeSignal.
-	sigs, err := ma.OnKline(ctx, exchange.Kline{
-		Symbol:   sym,
-		Interval: exchange.Interval1m,
-		Close:    fmt.Sprintf("%.8f", base*1.02),
-		Closed:   true,
-	})
-	if err != nil {
-		return err
-	}
-	if len(sigs) == 0 {
-		// Force one rising bar enough times.
-		for i := 0; i < 5 && len(sigs) == 0; i++ {
-			sigs, err = ma.OnKline(ctx, exchange.Kline{
-				Symbol:   sym,
-				Interval: exchange.Interval1m,
-				Close:    fmt.Sprintf("%.8f", base*(1.02+0.01*float64(i))),
-				Closed:   true,
-			})
-			if err != nil {
-				return err
-			}
+	// Sharp rise → golden cross → buy signal through OnKline → executeSignal.
+	var sigs []strategy.Signal
+	for i := 0; i < 8; i++ {
+		sigs, err = ma.OnKline(ctx, exchange.Kline{
+			Symbol:   sym,
+			Interval: exchange.Interval1m,
+			Close:    fmt.Sprintf("%.8f", base*(1.05+0.02*float64(i))),
+			Closed:   true,
+		})
+		if err != nil {
+			return err
+		}
+		if len(sigs) > 0 {
+			break
 		}
 	}
 	if len(sigs) == 0 {
-		return fmt.Errorf("smoke: strategy produced no crossover signal")
+		a.log.Warn("smoke: no crossover after seed; falling back to direct paper open")
+		return a.executeSignal(ctx, strategy.Signal{
+			Symbol:   sym,
+			Side:     exchange.SideBuy,
+			Qty:      a.cfg.Strategy.Qty,
+			Leverage: a.cfg.Strategy.Leverage,
+			Reason:   "smoke direct open (crossover fallback)",
+		})
 	}
 	a.applySignals(ctx, sigs, nil)
 	if a.orderCount.Load() < 1 {

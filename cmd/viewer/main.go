@@ -26,6 +26,8 @@ func main() {
 	once := flag.Bool("once", false, "print one snapshot and exit")
 	flag.Parse()
 
+	fmt.Println("note: prefer go run ./cmd/aitrade as the primary daemon; viewer is a debug wrapper")
+
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)
 

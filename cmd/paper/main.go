@@ -39,6 +39,8 @@ func main() {
 	duration := flag.Duration("duration", 0, "keep running after action (0 = exit after smoke/order)")
 	flag.Parse()
 
+	fmt.Println("note: prefer go run ./cmd/aitrade as the primary daemon; paper is a debug wrapper")
+
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)
 

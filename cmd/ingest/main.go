@@ -27,6 +27,8 @@ func main() {
 	duration := flag.Duration("duration", 0, "optional run duration (0 = until Ctrl+C)")
 	flag.Parse()
 
+	fmt.Println("note: prefer go run ./cmd/aitrade as the primary daemon; ingest is a debug wrapper")
+
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)
 
