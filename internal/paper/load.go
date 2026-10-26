@@ -101,3 +101,76 @@ func LoadLatestEquity(dir string) (Snapshot, bool, error) {
 // DefaultFillsPath / DefaultEquityPath helpers for the paper data dir.
 func DefaultFillsPath(dir string) string  { return filepath.Join(dir, "fills.jsonl") }
 func DefaultEquityPath(dir string) string { return filepath.Join(dir, "equity.jsonl") }
+
+// StrategyBookDir returns data/paper/<strategy_id> for multi-strategy books.
+func StrategyBookDir(paperRoot, strategyID string) string {
+	if strategyID == "" {
+		return paperRoot
+	}
+	return filepath.Join(paperRoot, strategyID)
+}
+
+// LoadAllFills loads fills from paperRoot/fills.jsonl and any paperRoot/*/fills.jsonl.
+// Fills missing strategy_id inherit the subdirectory name when loaded from a book dir.
+func LoadAllFills(paperRoot string) ([]Fill, error) {
+	var out []Fill
+	rootFills, err := LoadFills(DefaultFillsPath(paperRoot))
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, rootFills...)
+
+	entries, err := os.ReadDir(paperRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("read paper dir: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		sub := filepath.Join(paperRoot, e.Name())
+		fills, err := LoadFills(DefaultFillsPath(sub))
+		if err != nil {
+			return nil, err
+		}
+		for i := range fills {
+			if fills[i].StrategyID == "" {
+				fills[i].StrategyID = e.Name()
+			}
+		}
+		out = append(out, fills...)
+	}
+	return out, nil
+}
+
+// LoadAllEquityRecords loads equity JSONL from root and strategy subdirs.
+func LoadAllEquityRecords(paperRoot string) ([]EquityRecord, error) {
+	var out []EquityRecord
+	rootEq, err := LoadEquityRecords(DefaultEquityPath(paperRoot))
+	if err != nil {
+		return nil, err
+	}
+	out = append(out, rootEq...)
+
+	entries, err := os.ReadDir(paperRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("read paper dir: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		eq, err := LoadEquityRecords(DefaultEquityPath(filepath.Join(paperRoot, e.Name())))
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, eq...)
+	}
+	return out, nil
+}

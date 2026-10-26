@@ -15,6 +15,7 @@ import (
 type Fill struct {
 	ID         string          `json:"id"`
 	ClientID   string          `json:"client_id,omitempty"`
+	StrategyID string          `json:"strategy_id,omitempty"`
 	Symbol     exchange.Symbol `json:"symbol"`
 	Side       exchange.Side   `json:"side"`
 	Qty        string          `json:"qty"`
@@ -43,14 +44,15 @@ type RiskChecker interface {
 
 // Engine runs the paper matching account (one-way, cross, market fills only).
 type Engine struct {
-	mu     sync.Mutex
-	acct   *Account
-	fees   FeeConfig
-	marks  MarkSource
-	risk   RiskChecker
-	store  Store
-	clock  exchange.Clock
-	maxLev int
+	mu         sync.Mutex
+	acct       *Account
+	fees       FeeConfig
+	marks      MarkSource
+	risk       RiskChecker
+	store      Store
+	clock      exchange.Clock
+	maxLev     int
+	strategyID string
 }
 
 // EngineConfig wires the paper engine.
@@ -62,6 +64,8 @@ type EngineConfig struct {
 	Store         Store
 	Clock         exchange.Clock
 	MaxLeverage   int
+	// StrategyID tags every fill for multi-strategy daily review.
+	StrategyID string
 }
 
 // NewEngine constructs a paper trading engine.
@@ -79,13 +83,14 @@ func NewEngine(cfg EngineConfig) *Engine {
 		cfg.InitialEquity = decimal.NewFromInt(500)
 	}
 	return &Engine{
-		acct:   NewAccount(cfg.InitialEquity),
-		fees:   cfg.Fees,
-		marks:  cfg.Marks,
-		risk:   cfg.Risk,
-		store:  cfg.Store,
-		clock:  cfg.Clock,
-		maxLev: cfg.MaxLeverage,
+		acct:       NewAccount(cfg.InitialEquity),
+		fees:       cfg.Fees,
+		marks:      cfg.Marks,
+		risk:       cfg.Risk,
+		store:      cfg.Store,
+		clock:      cfg.Clock,
+		maxLev:     cfg.MaxLeverage,
+		strategyID: cfg.StrategyID,
 	}
 }
 
@@ -97,6 +102,9 @@ func (e *Engine) Fees() FeeConfig { return e.fees }
 
 // MaxLeverage returns the configured leverage cap.
 func (e *Engine) MaxLeverage() int { return e.maxLev }
+
+// StrategyID returns the book tag used on fills.
+func (e *Engine) StrategyID() string { return e.strategyID }
 
 // UpdateMark pushes a mark into the account MTM.
 func (e *Engine) UpdateMark(symbol exchange.Symbol, price decimal.Decimal) {
@@ -291,6 +299,7 @@ func (e *Engine) recordFill(req exchange.OrderRequest, qty, price, notional, fee
 	fill := Fill{
 		ID:         id,
 		ClientID:   req.ClientID,
+		StrategyID: e.strategyID,
 		Symbol:     req.Symbol,
 		Side:       req.Side,
 		Qty:        qty.String(),

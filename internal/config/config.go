@@ -4,11 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.5.0-daemon"
+const Version = "0.6.0-hft-pack"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -18,7 +19,10 @@ type Root struct {
 	Risk     RiskConfig     `yaml:"risk"`
 	Timezone TimezoneConfig `yaml:"timezone"`
 	Daemon   DaemonConfig   `yaml:"daemon"`
+	// Strategy is the single-strategy mode (used when Strategies is empty).
 	Strategy StrategyConfig `yaml:"strategy"`
+	// Strategies enables concurrent multi-strategy paper books when non-empty.
+	Strategies []StrategyConfig `yaml:"strategies"`
 }
 
 type MarketConfig struct {
@@ -53,7 +57,7 @@ type DaemonConfig struct {
 	ReviewAt string `yaml:"review_at"`
 	// QuotesPath is where latest quotes JSON is written.
 	QuotesPath string `yaml:"quotes_path"`
-	// PaperDir holds fills/equity JSONL.
+	// PaperDir holds fills/equity JSONL (or per-strategy subdirs in multi mode).
 	PaperDir string `yaml:"paper_dir"`
 	// ReviewsDir holds daily review artifacts.
 	ReviewsDir string `yaml:"reviews_dir"`
@@ -61,17 +65,30 @@ type DaemonConfig struct {
 	PersistQuotesEverySec int `yaml:"persist_quotes_every_sec"`
 }
 
-// StrategyConfig selects and parameterizes the replaceable strategy.
+// StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
-	// Name: "ma_crossover" (default) or "manual".
+	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | manual
 	Name string `yaml:"name"`
 	// Qty is the paper order size as a decimal string.
 	Qty string `yaml:"qty"`
 	// Leverage for opens (capped by paper.max_leverage / risk).
 	Leverage int `yaml:"leverage"`
-	// FastPeriod / SlowPeriod are SMA lengths on closed 1m closes.
+
+	// MA crossover (1m closes)
 	FastPeriod int `yaml:"fast_period"`
 	SlowPeriod int `yaml:"slow_period"`
+
+	// Tick / aggTrade momentum
+	TickWindow  int     `yaml:"tick_window"`
+	MomentumBPS float64 `yaml:"momentum_bps"`
+
+	// Mark mean reversion
+	MarkWindow   int     `yaml:"mark_window"`
+	ReversionBPS float64 `yaml:"reversion_bps"`
+
+	// Range breakout (1m high/low)
+	RangeBars   int     `yaml:"range_bars"`
+	BreakoutBPS float64 `yaml:"breakout_bps"`
 }
 
 // AutoTradeEnabled returns whether auto paper trading is on (default true).
@@ -82,7 +99,7 @@ func (d DaemonConfig) AutoTradeEnabled() bool {
 	return *d.AutoTrade
 }
 
-// Default returns Phase-1 defaults from the approved plan.
+// Default returns Phase-1 defaults with a multi-strategy HFT paper pack enabled.
 func Default() Root {
 	auto := true
 	return Root{
@@ -116,7 +133,46 @@ func Default() Root {
 			FastPeriod: 5,
 			SlowPeriod: 20,
 		},
+		Strategies: []StrategyConfig{
+			{
+				Name: "ma_crossover", Qty: "0.001", Leverage: 5,
+				FastPeriod: 5, SlowPeriod: 20,
+			},
+			{
+				Name: "tick_momentum", Qty: "0.001", Leverage: 5,
+				TickWindow: 20, MomentumBPS: 8,
+			},
+			{
+				Name: "mean_reversion", Qty: "0.001", Leverage: 5,
+				MarkWindow: 30, ReversionBPS: 12,
+			},
+			{
+				Name: "range_breakout", Qty: "0.001", Leverage: 5,
+				RangeBars: 15, BreakoutBPS: 5,
+			},
+		},
 	}
+}
+
+// EnabledStrategies returns the strategies that should run.
+// Non-empty Strategies wins; otherwise a single Strategy entry.
+func EnabledStrategies(root Root) []StrategyConfig {
+	if len(root.Strategies) > 0 {
+		out := make([]StrategyConfig, 0, len(root.Strategies))
+		for _, c := range root.Strategies {
+			c = withStrategyDefaults(c, root.Strategy)
+			if strings.TrimSpace(c.Name) == "" {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out
+	}
+	c := withStrategyDefaults(root.Strategy, Default().Strategy)
+	if strings.TrimSpace(c.Name) == "" {
+		c.Name = "ma_crossover"
+	}
+	return []StrategyConfig{c}
 }
 
 // Load reads YAML from path and merges with defaults for zero fields.
@@ -126,9 +182,12 @@ func Load(path string) (Root, error) {
 	if err != nil {
 		return cfg, fmt.Errorf("read config: %w", err)
 	}
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
+	// Start from zero so empty strategies: [] can clear the default multi pack.
+	loaded := Root{}
+	if err := yaml.Unmarshal(data, &loaded); err != nil {
 		return Default(), fmt.Errorf("parse config: %w", err)
 	}
+	cfg = mergeRoot(Default(), loaded)
 	applyDefaults(&cfg)
 	return cfg, nil
 }
@@ -140,13 +199,73 @@ func LoadOrDefault(path string) Root {
 		if errors.Is(err, os.ErrNotExist) {
 			return Default()
 		}
-		// If path missing via wrapped read error:
 		if _, statErr := os.Stat(path); os.IsNotExist(statErr) {
 			return Default()
 		}
 		return cfg
 	}
 	return cfg
+}
+
+func mergeRoot(base, overlay Root) Root {
+	out := base
+	if overlay.Market.ID != "" {
+		out.Market = overlay.Market
+	}
+	if len(overlay.Symbols) > 0 {
+		out.Symbols = overlay.Symbols
+	}
+	if overlay.Paper.InitialEquityUSDT != 0 {
+		out.Paper.InitialEquityUSDT = overlay.Paper.InitialEquityUSDT
+	}
+	if overlay.Paper.MaxLeverage != 0 {
+		out.Paper.MaxLeverage = overlay.Paper.MaxLeverage
+	}
+	if overlay.Paper.TakerFeeRate != 0 {
+		out.Paper.TakerFeeRate = overlay.Paper.TakerFeeRate
+	}
+	if overlay.Paper.SlippageBPS != 0 {
+		out.Paper.SlippageBPS = overlay.Paper.SlippageBPS
+	}
+	if overlay.Risk.MaxDrawdownPct != 0 {
+		out.Risk.MaxDrawdownPct = overlay.Risk.MaxDrawdownPct
+	}
+	if overlay.Risk.WarnDrawdownPct != 0 {
+		out.Risk.WarnDrawdownPct = overlay.Risk.WarnDrawdownPct
+	}
+	if overlay.Timezone.DayCut != "" {
+		out.Timezone = overlay.Timezone
+	}
+	if overlay.Daemon.AutoTrade != nil {
+		out.Daemon.AutoTrade = overlay.Daemon.AutoTrade
+	}
+	if overlay.Daemon.ReviewAt != "" {
+		out.Daemon.ReviewAt = overlay.Daemon.ReviewAt
+	}
+	if overlay.Daemon.QuotesPath != "" {
+		out.Daemon.QuotesPath = overlay.Daemon.QuotesPath
+	}
+	if overlay.Daemon.PaperDir != "" {
+		out.Daemon.PaperDir = overlay.Daemon.PaperDir
+	}
+	if overlay.Daemon.ReviewsDir != "" {
+		out.Daemon.ReviewsDir = overlay.Daemon.ReviewsDir
+	}
+	if overlay.Daemon.PersistQuotesEverySec != 0 {
+		out.Daemon.PersistQuotesEverySec = overlay.Daemon.PersistQuotesEverySec
+	}
+	if overlay.Strategy.Name != "" || overlay.Strategy.Qty != "" {
+		out.Strategy = overlay.Strategy
+	}
+	// Explicit strategies key in YAML (including empty list) replaces defaults.
+	// Detect via checking if overlay unmarshaled any strategies OR strategy-only mode:
+	// We use a sentinel: if Strategies is nil and Strategy was set alone, keep defaults
+	// unless file intentionally set strategies: []. yaml.v3 sets nil for missing key
+	// and empty slice for []. So nil → keep default multi; non-nil → use overlay.
+	if overlay.Strategies != nil {
+		out.Strategies = overlay.Strategies
+	}
+	return out
 }
 
 func applyDefaults(cfg *Root) {
@@ -197,19 +316,51 @@ func applyDefaults(cfg *Root) {
 	if cfg.Daemon.PersistQuotesEverySec <= 0 {
 		cfg.Daemon.PersistQuotesEverySec = def.Daemon.PersistQuotesEverySec
 	}
-	if cfg.Strategy.Name == "" {
-		cfg.Strategy.Name = def.Strategy.Name
+	cfg.Strategy = withStrategyDefaults(cfg.Strategy, def.Strategy)
+	for i := range cfg.Strategies {
+		cfg.Strategies[i] = withStrategyDefaults(cfg.Strategies[i], def.Strategy)
 	}
-	if cfg.Strategy.Qty == "" {
-		cfg.Strategy.Qty = def.Strategy.Qty
+}
+
+func withStrategyDefaults(c, def StrategyConfig) StrategyConfig {
+	if c.Name == "" {
+		c.Name = def.Name
 	}
-	if cfg.Strategy.Leverage <= 0 {
-		cfg.Strategy.Leverage = def.Strategy.Leverage
+	if c.Qty == "" {
+		c.Qty = def.Qty
 	}
-	if cfg.Strategy.FastPeriod <= 0 {
-		cfg.Strategy.FastPeriod = def.Strategy.FastPeriod
+	if c.Leverage <= 0 {
+		c.Leverage = def.Leverage
 	}
-	if cfg.Strategy.SlowPeriod <= 0 {
-		cfg.Strategy.SlowPeriod = def.Strategy.SlowPeriod
+	if c.FastPeriod <= 0 {
+		c.FastPeriod = def.FastPeriod
 	}
+	if c.SlowPeriod <= 0 {
+		c.SlowPeriod = def.SlowPeriod
+	}
+	if c.TickWindow <= 0 {
+		c.TickWindow = 20
+	}
+	if c.MomentumBPS <= 0 {
+		c.MomentumBPS = 8
+	}
+	if c.MarkWindow <= 0 {
+		c.MarkWindow = 30
+	}
+	if c.ReversionBPS <= 0 {
+		c.ReversionBPS = 12
+	}
+	if c.RangeBars <= 0 {
+		c.RangeBars = 15
+	}
+	if c.BreakoutBPS < 0 {
+		c.BreakoutBPS = 5
+	}
+	// BreakoutBPS == 0 is valid (exact high/low break).
+	if c.BreakoutBPS == 0 && strings.EqualFold(c.Name, "range_breakout") {
+		// leave 0
+	} else if c.BreakoutBPS == 0 {
+		c.BreakoutBPS = 5
+	}
+	return c
 }
