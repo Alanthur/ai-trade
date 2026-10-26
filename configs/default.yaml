@@ -1,4 +1,5 @@
-# ai-trade Phase 1 defaults — single daemon: live marks + paper auto-trade + 01:00 review
+# ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
+# "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -9,6 +10,7 @@ symbols:
   - ETHUSDT
 
 paper:
+  # Each enabled strategy gets its own paper book with this initial equity
   initial_equity_usdt: 500
   max_leverage: 100
   # Conservative Phase-1 assumptions (aligned with plan §5)
@@ -16,7 +18,7 @@ paper:
   slippage_bps: 4          # 4 bps one-way
 
 risk:
-  # Hard stop: relative peak drawdown; block new opens when breached
+  # Hard stop: relative peak drawdown across ALL paper books; block new opens when breached
   max_drawdown_pct: 20
   warn_drawdown_pct: 12
 
@@ -29,14 +31,39 @@ daemon:
   # Local wall-clock time to generate previous calendar day's review
   review_at: "01:00"
   quotes_path: data/latest_quotes.json
+  # Multi-strategy books land under data/paper/<strategy_id>/
   paper_dir: data/paper
   reviews_dir: data/reviews
   persist_quotes_every_sec: 2
 
-strategy:
-  # Replaceable: ma_crossover (default) | manual
-  name: ma_crossover
-  qty: "0.001"
-  leverage: 5
-  fast_period: 5
-  slow_period: 20
+# Single-strategy mode (used only when `strategies` is omitted or empty):
+# strategy:
+#   name: ma_crossover
+#   qty: "0.001"
+#   leverage: 5
+#   fast_period: 5
+#   slow_period: 20
+
+# Multi-strategy concurrent paper books (preferred for early-phase HFT paper pack).
+# Same live feed; separate positions/fills tagged by strategy_id for same-day review.
+strategies:
+  - name: ma_crossover
+    qty: "0.001"
+    leverage: 5
+    fast_period: 5
+    slow_period: 20
+  - name: tick_momentum
+    qty: "0.001"
+    leverage: 5
+    tick_window: 20
+    momentum_bps: 8
+  - name: mean_reversion
+    qty: "0.001"
+    leverage: 5
+    mark_window: 30
+    reversion_bps: 12
+  - name: range_breakout
+    qty: "0.001"
+    leverage: 5
+    range_bars: 15
+    breakout_bps: 5
