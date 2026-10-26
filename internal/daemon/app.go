@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"ai-trade/internal/config"
+	"ai-trade/internal/console"
 	"ai-trade/internal/exchange"
 	"ai-trade/internal/exchange/binance"
 	"ai-trade/internal/market"
@@ -569,7 +570,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 			return fmt.Errorf("close before flip: %w", err)
 		}
 		a.orderCount.Add(1)
-		a.log.Info("paper close", "strategy", b.id, "symbol", sym, "qty", ack.FilledQty, "avg", ack.AvgPrice, "reason", sig.Reason)
+		a.logTrade(b.id, ack, sig.Reason)
 	}
 
 	if sig.ReduceOnly {
@@ -588,10 +589,23 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		return err
 	}
 	a.orderCount.Add(1)
-	a.log.Info("paper open",
-		"strategy", b.id, "symbol", sym, "side", sig.Side, "qty", ack.FilledQty, "avg", ack.AvgPrice,
-		"lev", sig.Leverage, "reason", sig.Reason)
+	a.logTrade(b.id, ack, sig.Reason)
 	return nil
+}
+
+// logTrade prints a dedicated colored TRADE line (A-share PnL colors) plus a slog breadcrumb.
+func (a *App) logTrade(strategyID string, ack exchange.OrderAck, reason string) {
+	console.PrintAck(strategyID, ack, os.Stderr)
+	a.log.Info("paper fill",
+		"strategy", strategyID,
+		"action", ack.Message,
+		"symbol", ack.Symbol,
+		"side", ack.Side,
+		"qty", ack.FilledQty,
+		"avg", ack.AvgPrice,
+		"realized_pnl", ack.RealizedPnL,
+		"fee", ack.Fee,
+		"reason", reason)
 }
 
 func (a *App) generateReview(ctx context.Context, day time.Time) error {
@@ -660,6 +674,10 @@ haveMark:
 		if err := a.smokeBook(ctx, b, sym, markPrice); err != nil {
 			return fmt.Errorf("smoke %s: %w", b.id, err)
 		}
+		// Close residual so smoke prints colored close lines with realized_pnl.
+		if err := a.smokeCloseIfOpen(ctx, b, sym); err != nil {
+			return fmt.Errorf("smoke close %s: %w", b.id, err)
+		}
 	}
 	if a.orderCount.Load() < 1 {
 		return fmt.Errorf("smoke: no paper order placed")
@@ -668,6 +686,32 @@ haveMark:
 		"orders", a.orderCount.Load(),
 		"books", len(a.books),
 		"pool_equity", a.pool.PoolEquity().StringFixed(2))
+	return nil
+}
+
+func (a *App) smokeCloseIfOpen(ctx context.Context, b *book, sym exchange.Symbol) error {
+	pos, ok := b.engine.Account().Position(sym)
+	if !ok || pos.Qty.IsZero() {
+		return nil
+	}
+	closeSide := exchange.SideSell
+	if pos.Side == paper.PosShort {
+		closeSide = exchange.SideBuy
+	}
+	ack, err := b.router.Place(ctx, exchange.OrderRequest{
+		Symbol:     sym,
+		Side:       closeSide,
+		Type:       exchange.OrderTypeMarket,
+		Qty:        pos.Qty.String(),
+		ReduceOnly: true,
+		ClientID:   b.id + "-smoke-close",
+	})
+	if err != nil {
+		return err
+	}
+	a.orderCount.Add(1)
+	a.logTrade(b.id, ack, "smoke close")
+	_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
 	return nil
 }
 

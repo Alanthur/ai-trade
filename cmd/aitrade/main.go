@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"ai-trade/internal/config"
+	"ai-trade/internal/console"
 	"ai-trade/internal/daemon"
 )
 
@@ -23,6 +24,8 @@ func main() {
 	strategyNotes := flag.String("strategy-notes", "", "optional review strategy-parameter notes")
 	compareNotes := flag.String("compare-notes", "", "optional review run-comparison notes")
 	flag.Parse()
+
+	console.EnableANSI() // Windows VT; plain text when not a TTY
 
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)

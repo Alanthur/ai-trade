@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"ai-trade/internal/config"
+	"ai-trade/internal/console"
 	"ai-trade/internal/exchange"
 	"ai-trade/internal/exchange/binance"
 	"ai-trade/internal/market"
@@ -39,6 +40,7 @@ func main() {
 	duration := flag.Duration("duration", 0, "keep running after action (0 = exit after smoke/order)")
 	flag.Parse()
 
+	console.EnableANSI()
 	fmt.Println("note: prefer go run ./cmd/aitrade as the primary daemon; paper is a debug wrapper")
 
 	cfgPath := resolvePath(*configPath)
@@ -162,7 +164,7 @@ func runSmoke(ctx context.Context, router *paper.Router, engine *paper.Engine, s
 	if err != nil {
 		return fmt.Errorf("open: %w", err)
 	}
-	fmt.Printf("smoke OPEN  %s %s qty=%s avg=%s id=%s\n", side, sym, ack.FilledQty, ack.AvgPrice, ack.OrderID)
+	console.PrintAck("manual", ack, os.Stderr)
 	printSnap(engine, store)
 
 	// Brief pause so a newer mark can arrive if live feed is still updating.
@@ -187,8 +189,7 @@ func runSmoke(ctx context.Context, router *paper.Router, engine *paper.Engine, s
 	if err != nil {
 		return fmt.Errorf("close: %w", err)
 	}
-	fmt.Printf("smoke CLOSE %s %s qty=%s avg=%s id=%s realized_hint=%s\n",
-		closeSide, sym, ack2.FilledQty, ack2.AvgPrice, ack2.OrderID, ack2.Message)
+	console.PrintAck("manual", ack2, os.Stderr)
 	printSnap(engine, store)
 	fmt.Println("smoke OK")
 	return nil
