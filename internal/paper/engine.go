@@ -2,6 +2,7 @@ package paper
 
 import (
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -53,6 +54,12 @@ type Engine struct {
 	clock      exchange.Clock
 	maxLev     int
 	strategyID string
+	minClose   decimal.Decimal // skip reduce/close when |realized| < this (0 = off)
+	minOpen    decimal.Decimal // scale opens so qty*mark*(edge/1e4) >= this (0 = off)
+	minEdgeBPS decimal.Decimal // expected move (bps) used for open sizing
+	log        *slog.Logger
+	// lastSkipLog avoids spamming the same hold decision every tick.
+	lastSkipLog map[exchange.Symbol]time.Time
 }
 
 // EngineConfig wires the paper engine.
@@ -66,6 +73,13 @@ type EngineConfig struct {
 	MaxLeverage   int
 	// StrategyID tags every fill for multi-strategy daily review.
 	StrategyID string
+	// MinCloseAbsPnLUSDT: skip close/reduce/flip when |realized| < this (0 disables; config default 10).
+	MinCloseAbsPnLUSDT decimal.Decimal
+	// MinOpenTargetPnLUSDT + MinEdgeBPS: scale open qty so qty*mark*(bps/1e4) >= target (0 disables).
+	MinOpenTargetPnLUSDT decimal.Decimal
+	MinEdgeBPS           decimal.Decimal
+	// Log receives skip-close hold notices (optional; defaults to slog.Default).
+	Log *slog.Logger
 }
 
 // NewEngine constructs a paper trading engine.
@@ -82,15 +96,24 @@ func NewEngine(cfg EngineConfig) *Engine {
 	if cfg.InitialEquity.LessThanOrEqual(decimal.Zero) {
 		cfg.InitialEquity = decimal.NewFromInt(500)
 	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.Default()
+	}
 	return &Engine{
-		acct:       NewAccount(cfg.InitialEquity),
-		fees:       cfg.Fees,
-		marks:      cfg.Marks,
-		risk:       cfg.Risk,
-		store:      cfg.Store,
-		clock:      cfg.Clock,
-		maxLev:     cfg.MaxLeverage,
-		strategyID: cfg.StrategyID,
+		acct:        NewAccount(cfg.InitialEquity),
+		fees:        cfg.Fees,
+		marks:       cfg.Marks,
+		risk:        cfg.Risk,
+		store:       cfg.Store,
+		clock:       cfg.Clock,
+		maxLev:      cfg.MaxLeverage,
+		strategyID:  cfg.StrategyID,
+		minClose:    cfg.MinCloseAbsPnLUSDT,
+		minOpen:     cfg.MinOpenTargetPnLUSDT,
+		minEdgeBPS:  cfg.MinEdgeBPS,
+		log:         log,
+		lastSkipLog: make(map[exchange.Symbol]time.Time),
 	}
 }
 
@@ -183,6 +206,31 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 		}
 	}
 
+	// Open gate: scale qty so a min_edge_bps move targets at least min_open_target_pnl_usdt.
+	reqQty := qty
+	qty = ScaleOpenQty(qty, mark, e.minOpen, e.minEdgeBPS)
+	if qty.GreaterThan(reqQty) {
+		rt := ProjectedRoundTripFees(e.fees, mark, qty)
+		e.log.Info("paper open sized up for min target PnL",
+			"strategy", e.strategyID,
+			"symbol", req.Symbol,
+			"qty_requested", reqQty.String(),
+			"qty_sized", qty.String(),
+			"mark", mark.StringFixed(2),
+			"min_open_target_usdt", e.minOpen.StringFixed(2),
+			"min_edge_bps", e.minEdgeBPS.StringFixed(2),
+			"projected_rt_fees_usdt", rt.StringFixed(4),
+		)
+		if e.minOpen.GreaterThan(decimal.Zero) && !rt.LessThan(e.minOpen) {
+			e.log.Warn("projected round-trip fees not << min open target (venue fees may dominate)",
+				"strategy", e.strategyID,
+				"symbol", req.Symbol,
+				"rt_fees", rt.StringFixed(4),
+				"min_open_target_usdt", e.minOpen.StringFixed(2),
+			)
+		}
+	}
+
 	fillPrice := e.fees.ApplySlippage(mark, buy)
 	slipCost := fillPrice.Sub(mark).Abs().Mul(qty)
 	notional := fillPrice.Mul(qty)
@@ -194,7 +242,7 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 	avail := eq.Sub(used)
 	need := margin.Add(fee)
 	if avail.LessThan(need) {
-		return exchange.OrderAck{}, fmt.Errorf("paper: insufficient margin: need %s available %s", need.StringFixed(8), avail.StringFixed(8))
+		return exchange.OrderAck{}, fmt.Errorf("paper: insufficient margin: need %s available %s (after min-PnL size-up qty=%s)", need.StringFixed(8), avail.StringFixed(8), qty.String())
 	}
 
 	side := PosLong
@@ -267,6 +315,24 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	gross := fillPrice.Sub(pos.EntryPrice).Mul(qty).Mul(dir)
 	realized := gross.Sub(fee)
 
+	// Close gate: hold if |realized| is below the economic floor (avoids fee-eating scratches).
+	if e.minClose.GreaterThan(decimal.Zero) && realized.Abs().LessThan(e.minClose) {
+		unreal := mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
+		action := "reduce"
+		if qty.Equal(pos.Qty) {
+			action = "close"
+		}
+		err := &SkipCloseError{
+			Symbol:     req.Symbol,
+			AbsPnL:     realized.Abs(),
+			MinAbs:     e.minClose,
+			Unrealized: unreal,
+			Action:     action,
+		}
+		e.logSkipClose(err)
+		return exchange.OrderAck{}, err
+	}
+
 	// Release proportional margin.
 	frac := qty.Div(pos.Qty)
 	released := pos.Margin.Mul(frac)
@@ -291,6 +357,22 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	e.acct.trackPeakLocked()
 	fill := e.recordFill(req, qty, fillPrice, notional, fee, slipCost, pos.Leverage, true, realized, action)
 	return ackFromFill(fill), nil
+}
+
+func (e *Engine) logSkipClose(err *SkipCloseError) {
+	now := e.clock.Now()
+	if last, ok := e.lastSkipLog[err.Symbol]; ok && now.Sub(last) < 30*time.Second {
+		return
+	}
+	e.lastSkipLog[err.Symbol] = now
+	e.log.Info("skipped paper close below min abs PnL; holding",
+		"strategy", e.strategyID,
+		"symbol", err.Symbol,
+		"action", err.Action,
+		"abs_realized_usdt", err.AbsPnL.StringFixed(8),
+		"min_close_abs_pnl_usdt", err.MinAbs.StringFixed(2),
+		"unrealized_usdt", err.Unrealized.StringFixed(8),
+	)
 }
 
 func (e *Engine) recordFill(req exchange.OrderRequest, qty, price, notional, fee, slip decimal.Decimal, lev int, reduce bool, realized decimal.Decimal, action string) Fill {

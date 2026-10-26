@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -113,6 +114,16 @@ func New(opts Options) (*App, error) {
 		return nil, err
 	}
 
+	// Smoke forces tiny open/close paths; temporarily disable min-PnL gates so -smoke still works.
+	minClose := decimal.NewFromFloat(cfg.Paper.CloseAbsPnLFloor())
+	minOpen := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
+	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
+	if opts.SmokeAutoTrade {
+		minClose = decimal.Zero
+		minOpen = decimal.Zero
+		log.Info("smoke: PnL gates disabled (min_close/min_open = 0)")
+	}
+
 	books := make([]*book, 0, len(strats))
 	for i, s := range strats {
 		sc := stratCfgs[i]
@@ -128,11 +139,15 @@ func New(opts Options) (*App, error) {
 				TakerRate:   decimal.NewFromFloat(cfg.Paper.TakerFeeRate),
 				SlippageBPS: decimal.NewFromFloat(cfg.Paper.SlippageBPS),
 			},
-			Marks:       paper.CacheMarks{Cache: cache},
-			Risk:        pool,
-			Store:       store,
-			MaxLeverage: cfg.Paper.MaxLeverage,
-			StrategyID:  id,
+			Marks:                paper.CacheMarks{Cache: cache},
+			Risk:                 pool,
+			Store:                store,
+			MaxLeverage:          cfg.Paper.MaxLeverage,
+			StrategyID:           id,
+			MinCloseAbsPnLUSDT:   minClose,
+			MinOpenTargetPnLUSDT: minOpen,
+			MinEdgeBPS:           minEdge,
+			Log:                  log,
 		})
 		pool.Add(id, engine.Account())
 		books = append(books, &book{
@@ -567,6 +582,16 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 			ClientID:   b.id + "-close",
 		})
 		if err != nil {
+			var skip *paper.SkipCloseError
+			if errors.As(err, &skip) {
+				// Hold; do not open the flip while abs realized is below the floor.
+				a.log.Info("hold (skip flip close below min abs PnL)",
+					"strategy", b.id, "symbol", sym,
+					"abs_realized_usdt", skip.AbsPnL.StringFixed(8),
+					"unrealized_usdt", skip.Unrealized.StringFixed(8),
+					"reason", sig.Reason)
+				return nil
+			}
 			return fmt.Errorf("close before flip: %w", err)
 		}
 		a.orderCount.Add(1)

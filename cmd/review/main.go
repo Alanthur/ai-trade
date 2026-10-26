@@ -149,6 +149,9 @@ func ensureSmokeData(paperDir string, day time.Time, loc *time.Location, cfg con
 		Store:       store,
 		Clock:       clock,
 		MaxLeverage: cfg.Paper.MaxLeverage,
+		// Smoke seed uses tiny qty/move; disable min-PnL gates for synthetic fills only.
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.Zero,
 	})
 
 	if _, err := eng.Place(exchange.OrderRequest{

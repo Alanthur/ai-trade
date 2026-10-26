@@ -65,16 +65,30 @@ func main() {
 	cache := market.NewCache()
 	marks := paper.CacheMarks{Cache: cache}
 
+	minClose := decimal.NewFromFloat(cfg.Paper.CloseAbsPnLFloor())
+	minOpen := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
+	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
+	if *smoke {
+		// Tiny smoke open/close would otherwise be blocked; disable gates for this run only.
+		minClose = decimal.Zero
+		minOpen = decimal.Zero
+		log.Info("smoke: PnL gates disabled (min_close/min_open = 0)")
+	}
+
 	engine := paper.NewEngine(paper.EngineConfig{
 		InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
 		Fees: paper.FeeConfig{
 			TakerRate:   decimal.NewFromFloat(cfg.Paper.TakerFeeRate),
 			SlippageBPS: decimal.NewFromFloat(cfg.Paper.SlippageBPS),
 		},
-		Marks:       marks,
-		Risk:        guard,
-		Store:       store,
-		MaxLeverage: cfg.Paper.MaxLeverage,
+		Marks:                marks,
+		Risk:                 guard,
+		Store:                store,
+		MaxLeverage:          cfg.Paper.MaxLeverage,
+		MinCloseAbsPnLUSDT:   minClose,
+		MinOpenTargetPnLUSDT: minOpen,
+		MinEdgeBPS:           minEdge,
+		Log:                  log,
 	})
 	router := paper.NewRouter(engine)
 	_ = strategy.Manual{} // replaceable placeholder; CLI drives orders in Phase 1

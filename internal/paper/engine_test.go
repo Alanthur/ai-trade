@@ -1,6 +1,7 @@
 package paper
 
 import (
+	"errors"
 	"testing"
 
 	"ai-trade/internal/exchange"
@@ -18,6 +19,9 @@ func TestOpenCloseRoundTrip(t *testing.T) {
 		Marks:         marks,
 		Risk:          guard,
 		MaxLeverage:   100,
+		// Tiny fixture move; gates covered by dedicated tests below.
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.Zero,
 	})
 
 	ack, err := eng.Place(exchange.OrderRequest{
@@ -90,10 +94,12 @@ func TestDrawdownBlocksOpen(t *testing.T) {
 		MaxLeverage:    100,
 	})
 	eng := NewEngine(EngineConfig{
-		InitialEquity: decimal.NewFromInt(500),
-		Marks:         marks,
-		Risk:          guard,
-		MaxLeverage:   100,
+		InitialEquity:        decimal.NewFromInt(500),
+		Marks:                marks,
+		Risk:                 guard,
+		MaxLeverage:          100,
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.Zero,
 	})
 
 	// Force peak high then crash equity via balance haircut.
@@ -118,10 +124,12 @@ func TestLeverageCap(t *testing.T) {
 	marks := NewMapMarks()
 	marks.Set("ETHUSDT", decimal.NewFromInt(3000))
 	eng := NewEngine(EngineConfig{
-		InitialEquity: decimal.NewFromInt(500),
-		Marks:         marks,
-		Risk:          risk.NewGuard(risk.Default()),
-		MaxLeverage:   100,
+		InitialEquity:        decimal.NewFromInt(500),
+		Marks:                marks,
+		Risk:                 risk.NewGuard(risk.Default()),
+		MaxLeverage:          100,
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.Zero,
 	})
 	_, err := eng.Place(exchange.OrderRequest{
 		Symbol:   "ETHUSDT",
@@ -132,5 +140,106 @@ func TestLeverageCap(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected leverage rejection")
+	}
+}
+
+func TestSkipCloseBelowMinAbsPnL(t *testing.T) {
+	marks := NewMapMarks()
+	marks.Set("BTCUSDT", decimal.NewFromInt(100000))
+	eng := NewEngine(EngineConfig{
+		InitialEquity:        decimal.NewFromInt(5000),
+		Marks:                marks,
+		Risk:                 risk.NewGuard(risk.Default()),
+		MaxLeverage:          100,
+		MinCloseAbsPnLUSDT:   decimal.NewFromInt(10),
+		MinOpenTargetPnLUSDT: decimal.Zero, // open with exact qty for this test
+		MinEdgeBPS:           decimal.Zero,
+	})
+
+	_, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
+		Qty: "0.01", Leverage: 5,
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+
+	// Scratch move: 0.01 * 50 = 0.5 USDT gross << 10.
+	marks.Set("BTCUSDT", decimal.NewFromInt(100050))
+	eng.UpdateMark("BTCUSDT", decimal.NewFromInt(100050))
+
+	_, err = eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideSell, Type: exchange.OrderTypeMarket,
+		Qty: "0.01", ReduceOnly: true,
+	})
+	if err == nil {
+		t.Fatal("expected skip-close below min abs PnL")
+	}
+	var skip *SkipCloseError
+	if !errors.As(err, &skip) {
+		t.Fatalf("want SkipCloseError, got %T %v", err, err)
+	}
+	if _, ok := eng.Account().Position("BTCUSDT"); !ok {
+		t.Fatal("position should still be held after skip")
+	}
+
+	// Large enough move: 0.01 * 2000 = 20 USDT gross > 10.
+	marks.Set("BTCUSDT", decimal.NewFromInt(102000))
+	eng.UpdateMark("BTCUSDT", decimal.NewFromInt(102000))
+	ack, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideSell, Type: exchange.OrderTypeMarket,
+		Qty: "0.01", ReduceOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("close after large move: %v", err)
+	}
+	if ack.Message != "close" {
+		t.Fatalf("action=%s", ack.Message)
+	}
+}
+
+func TestOpenSizingToMinTargetPnL(t *testing.T) {
+	marks := NewMapMarks()
+	marks.Set("BTCUSDT", decimal.NewFromInt(100000))
+	eng := NewEngine(EngineConfig{
+		InitialEquity:        decimal.NewFromInt(5000),
+		Marks:                marks,
+		Risk:                 risk.NewGuard(risk.Default()),
+		MaxLeverage:          100,
+		MinCloseAbsPnLUSDT:   decimal.Zero,
+		MinOpenTargetPnLUSDT: decimal.NewFromInt(10),
+		MinEdgeBPS:           decimal.NewFromInt(10), // 10 bps
+	})
+
+	// Request dust qty; engine should size up to qty = 10 / (100000 * 0.001) = 0.1
+	ack, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
+		Qty: "0.001", Leverage: 5,
+	})
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	got, err := decimal.NewFromString(ack.FilledQty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := MinOpenQty(decimal.NewFromInt(100000), decimal.NewFromInt(10), decimal.NewFromInt(10))
+	if !got.Equal(want) {
+		t.Fatalf("sized qty=%s want %s", got, want)
+	}
+	pos, ok := eng.Account().Position("BTCUSDT")
+	if !ok || !pos.Qty.Equal(want) {
+		t.Fatalf("position qty=%v want %s", pos.Qty, want)
+	}
+}
+
+func TestMinOpenQtyHelper(t *testing.T) {
+	q := MinOpenQty(decimal.NewFromInt(100000), decimal.NewFromInt(10), decimal.NewFromInt(10))
+	// 10 / (100000 * 0.001) = 0.1
+	if !q.Equal(decimal.RequireFromString("0.1")) {
+		t.Fatalf("got %s", q)
+	}
+	if !MinOpenQty(decimal.Zero, decimal.NewFromInt(10), decimal.NewFromInt(10)).IsZero() {
+		t.Fatal("zero mark should yield zero")
 	}
 }

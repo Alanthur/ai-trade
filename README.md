@@ -35,8 +35,19 @@ go run ./cmd/aitrade -smoke-signals
 1. **行情**：Binance 主网公开只读 WebSocket（mark + 1m kline + aggTrade）
 2. **模拟盘**：可替换短周期策略并行跑；每策略独立纸账户（`data/paper/<strategy_id>/`），成交带 `strategy_id`
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
-4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）
+4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 10 USDT 经济意义门槛**（开仓放大 / 微利不平）
 5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
+
+### 最低 PnL 门槛（默认 10 USDT）
+
+避免 +0.06 这类 scratch 平仓吃掉手续费（各所费率不同，引擎已含 taker+滑点）：
+
+| 动作 | 规则 |
+|------|------|
+| **开仓** | 按 `qty * mark * (min_edge_bps/1e4) ≥ min_open_target_pnl_usdt` **放大 qty**；仍受可用保证金、20% DD、杠杆上限约束。期望往返 taker 费 ≪ 目标（否则打 WARN） |
+| **平仓 / 减仓 / 翻仓前平仓** | 若预计 `|realized_pnl| < min_close_abs_pnl_usdt` → **跳过平仓、继续持有**；INFO 日志带原因与当前 unrealized（同符号约 30s 节流一次） |
+
+`-smoke` / `cmd/paper -smoke` / `cmd/review -smoke` 会**临时把门槛置 0**，以便小仓位冒烟仍能开平。常驻 daemon **不会**自动关闭门槛。
 
 ### 成交控制台日志（纸交易）
 
@@ -97,6 +108,9 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.max_leverage` | `100` | 杠杆上限（风控仍强制总回撤） |
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
+| `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限；`0` 关闭。YAML 可显式写 `0` |
+| `paper.min_open_target_pnl_usdt` | `10` | 开仓目标经济意义；按 edge 放大 qty；`0` 关闭 |
+| `paper.min_edge_bps` | `10` | 开仓 sizing 假设边（基点） |
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |
 | `risk.warn_drawdown_pct` | `12` | 回撤预警阈值 |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |
@@ -184,6 +198,15 @@ data/reviews/                # 日终复盘
 - [x] 日终复盘按策略拆分指标
 - [x] `-review-now` / `-smoke-schedule` / `-smoke`（多策略）
 - [x] 新闻驱动转向 + Polymarket 公开赔率（纸交易；`-smoke-signals`）
+- [x] 开/平仓最低约 10 USDT 经济意义门槛（YAML 可配；`-smoke` 临时关闭）
+
+### 重启常驻 daemon（使门槛生效）
+
+```powershell
+# 停掉旧进程后：
+go build ./...
+go run ./cmd/aitrade -config configs/default.yaml
+```
 
 **明确不做（一期）**：实盘下单、Polymarket 真下单、美股、Testnet 真下单、LLM 摘要（可后续小钩子）、AI 训练、真·微秒级托管 HFT 基建。
 

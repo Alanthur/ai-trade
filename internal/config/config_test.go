@@ -54,3 +54,37 @@ strategies:
 		t.Fatalf("knobs %+v", got[0])
 	}
 }
+
+func TestPaperPnLGateDefaults(t *testing.T) {
+	cfg := Default()
+	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenTargetPnL() != 10 || cfg.Paper.EdgeBPS() != 10 {
+		t.Fatalf("defaults close=%v open=%v edge=%v", cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
+	}
+}
+
+func TestPaperPnLGatesFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+paper:
+  min_close_abs_pnl_usdt: 0
+  min_open_target_pnl_usdt: 25
+  min_edge_bps: 8
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Paper.CloseAbsPnLFloor() != 0 {
+		t.Fatalf("want close gate 0 (disabled), got %v", cfg.Paper.CloseAbsPnLFloor())
+	}
+	if cfg.Paper.OpenTargetPnL() != 25 {
+		t.Fatalf("open target=%v", cfg.Paper.OpenTargetPnL())
+	}
+	if cfg.Paper.EdgeBPS() != 8 {
+		t.Fatalf("edge=%v", cfg.Paper.EdgeBPS())
+	}
+}

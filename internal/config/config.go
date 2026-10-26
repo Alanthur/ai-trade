@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.7.0-news-poly"
+const Version = "0.8.0-min-pnl-gates"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -39,7 +39,40 @@ type PaperConfig struct {
 	TakerFeeRate float64 `yaml:"taker_fee_rate"`
 	// SlippageBPS one-way slippage in basis points (e.g. 4)
 	SlippageBPS float64 `yaml:"slippage_bps"`
+	// MinCloseAbsPnLUSDT: skip reduce/close/flip when |realized| < this (default 10; 0 disables).
+	// Pointer so YAML can explicitly set 0.
+	MinCloseAbsPnLUSDT *float64 `yaml:"min_close_abs_pnl_usdt"`
+	// MinOpenTargetPnLUSDT: scale open qty so qty*mark*(min_edge_bps/1e4) >= this (default 10; 0 disables).
+	MinOpenTargetPnLUSDT *float64 `yaml:"min_open_target_pnl_usdt"`
+	// MinEdgeBPS is the assumed edge (basis points) used when sizing opens (default 10).
+	MinEdgeBPS *float64 `yaml:"min_edge_bps"`
 }
+
+// CloseAbsPnLFloor returns the close gate in USDT (default 10).
+func (p PaperConfig) CloseAbsPnLFloor() float64 {
+	if p.MinCloseAbsPnLUSDT != nil {
+		return *p.MinCloseAbsPnLUSDT
+	}
+	return 10
+}
+
+// OpenTargetPnL returns the open sizing target in USDT (default 10).
+func (p PaperConfig) OpenTargetPnL() float64 {
+	if p.MinOpenTargetPnLUSDT != nil {
+		return *p.MinOpenTargetPnLUSDT
+	}
+	return 10
+}
+
+// EdgeBPS returns the assumed move in bps for open sizing (default 10).
+func (p PaperConfig) EdgeBPS() float64 {
+	if p.MinEdgeBPS != nil {
+		return *p.MinEdgeBPS
+	}
+	return 10
+}
+
+func float64Ptr(v float64) *float64 { return &v }
 
 type RiskConfig struct {
 	MaxDrawdownPct  float64 `yaml:"max_drawdown_pct"`
@@ -163,10 +196,13 @@ func Default() Root {
 		Market:  MarketConfig{ID: "binance_usdm_mainnet_public"},
 		Symbols: []string{"BTCUSDT", "ETHUSDT"},
 		Paper: PaperConfig{
-			InitialEquityUSDT: 500,
-			MaxLeverage:       100,
-			TakerFeeRate:      0.0004,
-			SlippageBPS:       4,
+			InitialEquityUSDT:    500,
+			MaxLeverage:          100,
+			TakerFeeRate:         0.0004,
+			SlippageBPS:          4,
+			MinCloseAbsPnLUSDT:   float64Ptr(10),
+			MinOpenTargetPnLUSDT: float64Ptr(10),
+			MinEdgeBPS:           float64Ptr(10),
 		},
 		Risk: RiskConfig{
 			MaxDrawdownPct:  20,
@@ -319,6 +355,15 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.SlippageBPS != 0 {
 		out.Paper.SlippageBPS = overlay.Paper.SlippageBPS
 	}
+	if overlay.Paper.MinCloseAbsPnLUSDT != nil {
+		out.Paper.MinCloseAbsPnLUSDT = overlay.Paper.MinCloseAbsPnLUSDT
+	}
+	if overlay.Paper.MinOpenTargetPnLUSDT != nil {
+		out.Paper.MinOpenTargetPnLUSDT = overlay.Paper.MinOpenTargetPnLUSDT
+	}
+	if overlay.Paper.MinEdgeBPS != nil {
+		out.Paper.MinEdgeBPS = overlay.Paper.MinEdgeBPS
+	}
 	if overlay.Risk.MaxDrawdownPct != 0 {
 		out.Risk.MaxDrawdownPct = overlay.Risk.MaxDrawdownPct
 	}
@@ -448,6 +493,15 @@ func applyDefaults(cfg *Root) {
 	}
 	if cfg.Paper.SlippageBPS == 0 {
 		cfg.Paper.SlippageBPS = 4
+	}
+	if cfg.Paper.MinCloseAbsPnLUSDT == nil {
+		cfg.Paper.MinCloseAbsPnLUSDT = float64Ptr(10)
+	}
+	if cfg.Paper.MinOpenTargetPnLUSDT == nil {
+		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(10)
+	}
+	if cfg.Paper.MinEdgeBPS == nil {
+		cfg.Paper.MinEdgeBPS = float64Ptr(10)
 	}
 	if cfg.Risk.MaxDrawdownPct == 0 {
 		cfg.Risk.MaxDrawdownPct = 20
