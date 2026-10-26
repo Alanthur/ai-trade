@@ -2,6 +2,9 @@
 // paper strategies (WS mark / aggTrade / 1m kline). This is paper HFT for
 // same-day review comparison — not co-located exchange microsecond HFT.
 //
-// Built-ins: ma_crossover, tick_momentum, mean_reversion, range_breakout, manual.
-// News / AI-driven preference shifts remain out of scope for this phase.
+// Built-ins: ma_crossover, tick_momentum, mean_reversion, range_breakout,
+// poly_news (news+Polymarket alignment → Binance-perp paper only), manual.
+//
+// Cross-strategy enable/weight/size steering lives in strategy/steering and is
+// driven by internal/signals (news + Polymarket public HTTP). Still paper-only.
 package strategy

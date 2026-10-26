@@ -13,6 +13,7 @@ var KnownNames = []string{
 	"tick_momentum",
 	"mean_reversion",
 	"range_breakout",
+	"poly_news",
 	"manual",
 }
 
@@ -47,6 +48,11 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Leverage:    cfg.Leverage,
 			RangeBars:   cfg.RangeBars,
 			BreakoutBPS: cfg.BreakoutBPS,
+		}), nil
+	case "poly_news", "poly", "news_poly":
+		return NewPolyNews(PolyNewsConfig{
+			Qty:      cfg.Qty,
+			Leverage: cfg.Leverage,
 		}), nil
 	case "manual":
 		return Manual{}, nil

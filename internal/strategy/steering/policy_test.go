@@ -1,0 +1,40 @@
+package steering
+
+import (
+	"testing"
+
+	"ai-trade/internal/signals/news"
+	"ai-trade/internal/signals/polymarket"
+)
+
+func TestEvaluateAlignedBullish(t *testing.T) {
+	p := Policy{Cfg: DefaultConfig()}
+	items := []news.Item{
+		{Headline: "Bitcoin surges on ETF inflows", Score: 0.5, Sentiment: news.Bullish},
+		{Headline: "BTC rally continues", Score: 0.4, Sentiment: news.Bullish},
+	}
+	markets := []polymarket.Market{
+		{ID: "1", Title: "Bitcoin above $100k?", YesPrice: 0.7, Volume: 1e6},
+	}
+	d := p.Evaluate(items, markets)
+	if d.Bias != BiasLong || !d.Aligned {
+		t.Fatalf("%+v", d)
+	}
+	if !d.Enabled["poly_news"] || d.Weights["poly_news"] < 1 {
+		t.Fatalf("poly_news not enabled: %+v", d)
+	}
+	if d.SizeMultiplier < 1 {
+		t.Fatalf("size %v", d.SizeMultiplier)
+	}
+}
+
+func TestEvaluateNeutral(t *testing.T) {
+	p := Policy{Cfg: DefaultConfig()}
+	d := p.Evaluate(nil, nil)
+	if d.Bias != BiasNeutral {
+		t.Fatalf("%+v", d)
+	}
+	if d.Enabled["poly_news"] {
+		t.Fatal("poly_news should be off when neutral")
+	}
+}
