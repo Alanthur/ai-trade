@@ -1,0 +1,71 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"ai-trade/internal/config"
+	"ai-trade/internal/daemon"
+)
+
+func main() {
+	configPath := flag.String("config", "configs/default.yaml", "path to YAML config")
+	duration := flag.Duration("duration", 0, "optional run duration (0 = until Ctrl+C)")
+	reviewNow := flag.Bool("review-now", false, "generate previous calendar day's review immediately, then keep running")
+	smokeSchedule := flag.Bool("smoke-schedule", false, "fire review scheduler once for yesterday and exit (no wait until 01:00)")
+	smoke := flag.Bool("smoke", false, "wait for live mark, force one strategy→paper order, write review-now, then exit")
+	strategyNotes := flag.String("strategy-notes", "", "optional review strategy-parameter notes")
+	compareNotes := flag.String("compare-notes", "", "optional review run-comparison notes")
+	flag.Parse()
+
+	cfgPath := resolvePath(*configPath)
+	cfg := config.LoadOrDefault(cfgPath)
+
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	opts := daemon.Options{
+		Config:         cfg,
+		ConfigPath:     cfgPath,
+		Log:            log,
+		Duration:       *duration,
+		ReviewNow:      *reviewNow || *smoke,
+		SmokeSchedule:  *smokeSchedule,
+		SmokeAutoTrade: *smoke,
+		StrategyNotes:  *strategyNotes,
+		CompareNotes:   *compareNotes,
+	}
+
+	app, err := daemon.New(opts)
+	if err != nil {
+		log.Error("init", "err", err)
+		os.Exit(1)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := app.Run(ctx); err != nil && ctx.Err() == nil {
+		log.Error("daemon failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func resolvePath(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	alt := filepath.Join("..", "..", path)
+	if _, err := os.Stat(alt); err == nil {
+		return alt
+	}
+	return path
+}
