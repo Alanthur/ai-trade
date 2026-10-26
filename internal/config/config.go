@@ -8,7 +8,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.3.0-paper"
+const Version = "0.4.0-review"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

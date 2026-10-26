@@ -1,0 +1,258 @@
+package review
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"ai-trade/internal/paper"
+	"ai-trade/internal/summary"
+)
+
+// Report is the daily review artifact (JSON + Markdown siblings).
+type Report struct {
+	GeneratedAt time.Time          `json:"generated_at"`
+	SourceDir   string             `json:"source_dir"`
+	Metrics     summary.DailyMetrics `json:"metrics"`
+	Fills       []paper.Fill       `json:"fills"`
+	ReplayNotes string             `json:"replay_notes,omitempty"`
+	// StrategyParameterNotes is a Phase-1 placeholder for future adaptive-strategy /
+	// parameter-search notes. Writers may leave it empty; the Markdown section always appears.
+	StrategyParameterNotes string `json:"strategy_parameter_notes,omitempty"`
+	// RunComparisonNotes is a hook for comparing this run vs another (manual for now).
+	RunComparisonNotes string `json:"run_comparison_notes,omitempty"`
+	Version            string `json:"version,omitempty"`
+}
+
+// Options controls report generation.
+type Options struct {
+	PaperDir               string
+	OutDir                 string
+	Date                   time.Time
+	Loc                    *time.Location
+	DayCut                 string
+	ReplayNotes            string
+	StrategyParameterNotes string
+	RunComparisonNotes     string
+	Version                string
+}
+
+// Result paths written to disk.
+type Result struct {
+	Report   Report
+	JSONPath string
+	MDPath   string
+}
+
+// Generate loads paper JSONL for the day, computes metrics, and writes artifacts under OutDir.
+func Generate(opts Options) (Result, error) {
+	if opts.PaperDir == "" {
+		opts.PaperDir = "data/paper"
+	}
+	if opts.OutDir == "" {
+		opts.OutDir = "data/reviews"
+	}
+	if opts.Loc == nil {
+		opts.Loc = time.Local
+	}
+	if opts.Date.IsZero() {
+		opts.Date = time.Now().In(opts.Loc)
+	}
+
+	fills, err := paper.LoadFills(paper.DefaultFillsPath(opts.PaperDir))
+	if err != nil {
+		return Result{}, err
+	}
+	equity, err := paper.LoadEquityRecords(paper.DefaultEquityPath(opts.PaperDir))
+	if err != nil {
+		return Result{}, err
+	}
+	latest, ok, err := paper.LoadLatestEquity(opts.PaperDir)
+	if err != nil {
+		return Result{}, err
+	}
+
+	var latestPtr *paper.Snapshot
+	if ok {
+		latestPtr = &latest
+	}
+
+	start, end := summary.DayWindow(opts.Date, opts.Loc)
+	dayFills := filterFills(fills, start, end)
+
+	metrics := summary.Compute(summary.Input{
+		Fills:  fills,
+		Equity: equity,
+		Latest: latestPtr,
+		Date:   opts.Date,
+		Loc:    opts.Loc,
+		DayCut: opts.DayCut,
+	})
+
+	rep := Report{
+		GeneratedAt:            time.Now(),
+		SourceDir:              opts.PaperDir,
+		Metrics:                metrics,
+		Fills:                  dayFills,
+		ReplayNotes:            opts.ReplayNotes,
+		StrategyParameterNotes: opts.StrategyParameterNotes,
+		RunComparisonNotes:     opts.RunComparisonNotes,
+		Version:                opts.Version,
+	}
+
+	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
+		return Result{}, fmt.Errorf("mkdir reviews: %w", err)
+	}
+
+	base := filepath.Join(opts.OutDir, "review-"+metrics.Date)
+	jsonPath := base + ".json"
+	mdPath := base + ".md"
+
+	if err := writeJSON(jsonPath, rep); err != nil {
+		return Result{}, err
+	}
+	if err := writeMarkdown(mdPath, rep); err != nil {
+		return Result{}, err
+	}
+
+	return Result{Report: rep, JSONPath: jsonPath, MDPath: mdPath}, nil
+}
+
+func filterFills(fills []paper.Fill, start, end time.Time) []paper.Fill {
+	var out []paper.Fill
+	for _, f := range fills {
+		if f.Time.Before(start) || !f.Time.Before(end) {
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func writeJSON(path string, rep Report) error {
+	data, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func writeMarkdown(path string, rep Report) error {
+	m := rep.Metrics
+	var b strings.Builder
+	fmt.Fprintf(&b, "# 日终复盘报告 %s\n\n", m.Date)
+	fmt.Fprintf(&b, "- 生成时间: %s\n", rep.GeneratedAt.Format(time.RFC3339))
+	fmt.Fprintf(&b, "- 日切时区: %s\n", m.Timezone)
+	fmt.Fprintf(&b, "- 数据源: `%s`\n", rep.SourceDir)
+	if rep.Version != "" {
+		fmt.Fprintf(&b, "- 版本: %s\n", rep.Version)
+	}
+	b.WriteString("\n")
+
+	b.WriteString(summary.MetricDefinitions)
+	b.WriteString("\n")
+
+	b.WriteString("## 当日汇总\n\n")
+	fmt.Fprintf(&b, "| 指标 | 值 |\n|------|----|\n")
+	fmt.Fprintf(&b, "| 成交笔数 | %d |\n", m.FillCount)
+	fmt.Fprintf(&b, "| 开/加仓笔数 | %d |\n", m.OpenFillCount)
+	fmt.Fprintf(&b, "| 已平/减仓笔数 | %d |\n", m.ClosedTradeCount)
+	fmt.Fprintf(&b, "| 胜 / 负 / 平 | %d / %d / %d |\n", m.WinCount, m.LossCount, m.BreakevenCount)
+	fmt.Fprintf(&b, "| 胜率 | %s |\n", m.WinRate)
+	fmt.Fprintf(&b, "| 已实现 PnL (USDT) | %s |\n", m.RealizedPnL)
+	fmt.Fprintf(&b, "| 手续费合计 | %s |\n", m.TotalFees)
+	fmt.Fprintf(&b, "| 滑点成本合计 | %s |\n", m.TotalSlippage)
+	fmt.Fprintf(&b, "| 日内最大回撤 %% | %s |\n", m.MaxDrawdownPct)
+	fmt.Fprintf(&b, "| 日初权益 | %s |\n", emptyDash(m.StartEquity))
+	fmt.Fprintf(&b, "| 期末权益 | %s |\n", emptyDash(m.EndEquity))
+	fmt.Fprintf(&b, "| 期末余额 | %s |\n", emptyDash(m.EndBalance))
+	fmt.Fprintf(&b, "| 期末未实现 PnL | %s |\n", emptyDash(m.EndUnrealized))
+	fmt.Fprintf(&b, "| 权益快照数 | %d |\n", m.EquityPoints)
+	b.WriteString("\n")
+	fmt.Fprintf(&b, "> %s\n\n", m.AccuracyClaim)
+
+	if len(m.BySymbol) > 0 {
+		b.WriteString("## 按品种\n\n")
+		b.WriteString("| 品种 | 成交 | 平/减 | 胜 | 已实现 PnL | 手续费 |\n")
+		b.WriteString("|------|------|-------|----|------------|--------|\n")
+		for _, s := range m.BySymbol {
+			fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s |\n",
+				s.Symbol, s.FillCount, s.ClosedTrades, s.Wins, s.RealizedPnL, s.Fees)
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 开仓快照（期末）\n\n")
+	if len(m.OpenPositions) == 0 {
+		b.WriteString("_无持仓_\n\n")
+	} else {
+		b.WriteString("| 品种 | 方向 | 数量 | 开仓价 | 杠杆 | 保证金 | 未实现 PnL | 标记价 |\n")
+		b.WriteString("|------|------|------|--------|------|--------|------------|--------|\n")
+		for _, p := range m.OpenPositions {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %dx | %s | %s | %s |\n",
+				p.Symbol, p.Side, p.Qty, p.EntryPrice, p.Leverage, p.Margin, p.UnrealizedPnL, p.MarkPrice)
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 当日成交\n\n")
+	if len(rep.Fills) == 0 {
+		b.WriteString("_无成交_\n\n")
+	} else {
+		b.WriteString("| 时间 | 品种 | 方向 | 动作 | 数量 | 价格 | 手续费 | 已实现 |\n")
+		b.WriteString("|------|------|------|------|------|------|--------|--------|\n")
+		for _, f := range rep.Fills {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n",
+				f.Time.In(rep.Metrics.DayStart.Location()).Format("15:04:05"),
+				f.Symbol, f.Side, f.Action, f.Qty, f.Price, f.Fee, f.Realized)
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 回放备注\n\n")
+	if strings.TrimSpace(rep.ReplayNotes) == "" {
+		b.WriteString("_（无）一期可在 CLI 用 `-notes` 注入；完整 kline 回放后续迭代。_\n\n")
+	} else {
+		b.WriteString(rep.ReplayNotes)
+		b.WriteString("\n\n")
+	}
+
+	// Hook for future adaptive strategy / parameter search.
+	b.WriteString("## 策略参数备注（占位）\n\n")
+	b.WriteString("后续：自适应策略与参数搜索结果写在此处；一期仅保留钩子，便于「改参数 → 再跑 → 对比」。\n\n")
+	if strings.TrimSpace(rep.StrategyParameterNotes) == "" {
+		b.WriteString("_待填：信号假设 / 仓位假设 / 风控阈值（每次只改一类）。_\n\n")
+	} else {
+		b.WriteString(rep.StrategyParameterNotes)
+		b.WriteString("\n\n")
+	}
+
+	b.WriteString("## 运行对比（占位）\n\n")
+	b.WriteString("后续：与基准（hold / 均线）或上一版参数的指标 diff。\n\n")
+	if strings.TrimSpace(rep.RunComparisonNotes) == "" {
+		b.WriteString("_待填：对比 run id / 关键指标差异。_\n\n")
+	} else {
+		b.WriteString(rep.RunComparisonNotes)
+		b.WriteString("\n\n")
+	}
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func emptyDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
