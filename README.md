@@ -14,15 +14,23 @@ cd E:\myproject\ai-trade
 go mod tidy
 go build ./...
 
-# 查看配置 / 版本（脚手架）
-go run ./cmd/viewer
-go run ./cmd/ingest
+# 行情采集（主网公开 WS：mark + 1m kline + aggTrade）
+# Ctrl+C 结束；或限时冒烟：
+go run ./cmd/ingest -duration 20s
 
-# 指定配置
-go run ./cmd/viewer -config configs/default.yaml
+# 查看最新 BTC/ETH mark（读取 ingest 写入的 data/latest_quotes.json）
+go run ./cmd/viewer
+
+# 不经过文件、直接订阅 WS 看价
+go run ./cmd/viewer -live
+go run ./cmd/viewer -live -once
+
+# 指定配置 / 报价文件
+go run ./cmd/ingest -config configs/default.yaml -quotes data/latest_quotes.json
+go run ./cmd/viewer -config configs/default.yaml -quotes data/latest_quotes.json
 ```
 
-当前 `viewer` / `ingest` 仅打印配置与版本；**尚未订阅实时 WS**（下一步任务）。
+`ingest` 将最新 mark / kline / tick 写入 `data/latest_quotes.json`；`viewer` 默认轮询该文件刷新终端。断线时 Binance 适配器会指数退避重连（1s→30s），日志走 `slog`。
 
 ## 配置键（`configs/default.yaml`）
 
@@ -42,20 +50,23 @@ go run ./cmd/viewer -config configs/default.yaml
 ```
 cmd/ingest|paper|viewer|review   # 进程入口
 internal/exchange                # Venue 接口（MarketDataFeed / OrderRouter / Clock·SessionCalendar / InstrumentSpec）
-internal/exchange/binance        # 一期适配（当前为 stub + TODO）
+internal/exchange/binance        # USDT-M 公开 WS（mark / kline / aggTrade + 重连）
 internal/exchange/usstock        # 美股占位（仅 README）
-internal/market|paper|strategy|risk|summary|review
+internal/market                  # 内存 Cache + JSON FileStore
+internal/paper|strategy|risk|summary|review
 configs/                         # YAML
-data/                            # 本地落盘（gitignore）
+data/                            # 本地落盘（gitignore），含 latest_quotes.json
 ```
 
-## 一期范围
+## 一期进度
 
-- 定义 venue 无关接口缝；仅 Binance stub 实现 `MarketDataFeed`
-- 默认配置对齐已定参数（500 USDT / 100x / 回撤 20% / 本地日切）
-- 可编译的 `cmd/*` 骨架
+- [x] Venue 无关接口缝；Binance `MarketDataFeed` 主网公开 WS
+- [x] BTC/ETH mark price + 1m kline（可选 5m / aggTrade）
+- [x] 断线退避重连 + slog
+- [x] 本地最新报价缓存（内存 + JSON）；`ingest` / `viewer` 可跑
+- [ ] 模拟盘撮合、策略、风控、日终复盘（后续）
 
-**明确不做（一期）**：实盘下单、完整模拟撮合、策略满血、美股行情/券商。
+**明确不做（一期）**：实盘下单、美股行情/券商、Testnet 真下单。
 
 ## 美股预留（Phase 2+）
 

@@ -32,9 +32,9 @@ const (
 
 // MarkPrice is a normalized mark / mid price update.
 type MarkPrice struct {
-	Symbol    Symbol
-	Price     string // decimal string to avoid float drift at the boundary
-	EventTime time.Time
+	Symbol    Symbol    `json:"symbol"`
+	Price     string    `json:"price"` // decimal string to avoid float drift at the boundary
+	EventTime time.Time `json:"event_time"`
 }
 
 // KlineInterval is a bar size such as "1m" / "5m".
@@ -47,24 +47,24 @@ const (
 
 // Kline is a normalized OHLCV bar.
 type Kline struct {
-	Symbol    Symbol
-	Interval  KlineInterval
-	OpenTime  time.Time
-	CloseTime time.Time
-	Open      string
-	High      string
-	Low       string
-	Close     string
-	Volume    string
-	Closed    bool
+	Symbol    Symbol        `json:"symbol"`
+	Interval  KlineInterval `json:"interval"`
+	OpenTime  time.Time     `json:"open_time"`
+	CloseTime time.Time     `json:"close_time"`
+	Open      string        `json:"open"`
+	High      string        `json:"high"`
+	Low       string        `json:"low"`
+	Close     string        `json:"close"`
+	Volume    string        `json:"volume"`
+	Closed    bool          `json:"closed"`
 }
 
 // Tick is a normalized last/trade or book top update (venue-agnostic).
 type Tick struct {
-	Symbol    Symbol
-	Price     string
-	Qty       string
-	EventTime time.Time
+	Symbol    Symbol    `json:"symbol"`
+	Price     string    `json:"price"`
+	Qty       string    `json:"qty"`
+	EventTime time.Time `json:"event_time"`
 }
 
 // OrderRequest is a venue-agnostic order intent (Phase 1: paper only).
