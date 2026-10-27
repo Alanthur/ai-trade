@@ -57,6 +57,12 @@ go run ./cmd/aitrade -smoke-signals
 | `tick_momentum` | `\|momentum_bps\|/1e4 * mark * qty` |
 | `range_breakout` | `\|close−rangeExtreme\| * qty`（即突破距离 × 数量） |
 | `ma_crossover` | `\|fast−slow\|/mid * mark * qty` |
+| `rsi_reversion` | RSI 相对超买/超卖偏离代理（≥5 bps 下限） |
+| `bollinger_bounce` | `\|close−mid\|/close * mark * qty` |
+| `ema_cross` | `\|fastEMA−slowEMA\|/mid * mark * qty` |
+| `macd_cross` | `\|macd−signal\|/close * mark * qty` |
+| `donchian_breakout` | `\|close−channelExtreme\|/close * mark * qty` |
+| `supertrend` | `\|close−ST\|/close * mark * qty` |
 | `poly_news` | 无价格波动；用 `paper.min_edge_bps` 作代理：`(edge_bps/1e4)*mark*qty` |
 
 `-smoke` / `cmd/paper -smoke` / `cmd/review -smoke` 会**临时把门槛置 0**，以便小仓位冒烟仍能开平。常驻 daemon **不会**自动关闭门槛。
@@ -93,16 +99,23 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | 名称 | 信号源 | 行为概要 | 主要旋钮 |
 |------|--------|----------|----------|
 | `ma_crossover` | 收盘 1m | 快/慢 SMA 金叉多、死叉空 | `fast_period`, `slow_period`, `qty`, `leverage` |
-| `tick_momentum` | aggTrade | 近 N 笔 tick 涨跌超阈值跟方向 | `tick_window`, `momentum_bps`, `qty`, `leverage` |
+| `tick_momentum` | aggTrade | 近 N 笔 tick 涨跌超阈值跟方向；**仅趋势 regime** | `tick_window`, `momentum_bps`, `cooldown_sec`, `qty`, `leverage` |
 | `mean_reversion` | mark | 相对短窗 SMA 偏离过大则反向 fade；**仅震荡 regime** | `mark_window`, `reversion_bps`, `cooldown_sec`, `qty`, `leverage` |
 | `range_breakout` | 收盘 1m | 突破近 N 根高低点；**仅趋势 regime** | `range_bars`, `breakout_bps`, `cooldown_sec`, `qty`, `leverage` |
-| `tick_momentum` | aggTrade | 近 N 笔 tick 涨跌超阈值跟方向；**仅趋势 regime** | `tick_window`, `momentum_bps`, `cooldown_sec`, `qty`, `leverage` |
 | `poly_news` | steering | 新闻情绪与 Polymarket YES 赔率对齐时开/翻 Binance 纸永续 | `qty`, `leverage` |
+| `rsi_reversion` | 收盘 1m | RSI 超卖做多 / 超买做空，可选慢均过滤；**仅震荡** | `rsi_period`, `rsi_oversold`, `rsi_overbought`, `use_slow_ma_filter` |
+| `bollinger_bounce` | 收盘 1m | 触及布林外轨反向；带宽过窄跳过；**仅震荡** | `boll_period`, `boll_std_dev`, `min_bandwidth` |
+| `ema_cross` | 收盘 1m | 快/慢 EMA 金叉多、死叉空；**仅趋势** | `fast_period`, `slow_period` |
+| `macd_cross` | 收盘 1m | MACD/信号线交叉 + 可选零轴过滤；**仅趋势** | `macd_fast`, `macd_slow`, `macd_signal`, `macd_require_zero` |
+| `donchian_breakout` | 收盘 1m | Donchian 通道突破；**仅趋势** | `donchian_period`, `breakout_bps` |
+| `supertrend` | 收盘 1m | SuperTrend 翻向跟趋势；**仅趋势** | `supertrend_period`, `supertrend_mult` |
 | `manual` | — | 无自动信号（调试用） | — |
 
-### Regime / 成本 / Funding（0.11）
+默认 `strategies:` 启用**先验 pack + 量化子集**（`rsi_reversion` / `ema_cross` / `macd_cross` / `donchian_breakout`）。`bollinger_bounce` 与 `supertrend` 在 `configs/default.yaml` 里已写好注释块，取消注释即可启用全部六个量化策略。指标为仓库内纯 Go 实现（未引入 BBGO / cinar 依赖）。
 
-- **Regime 门控**：双均线分离 + 价格相对慢均（Coinquant ADX>25 代理）。强趋势关闭/削弱 `mean_reversion`；震荡削弱纯动量/突破。
+### Regime / 成本 / Funding（0.12）
+
+- **Regime 门控**：双均线分离 + 价格相对慢均（Coinquant ADX>25 代理）。强趋势关闭/削弱 `mean_reversion` / `rsi_reversion` / `bollinger_bounce`；震荡削弱纯动量/突破/`ema_cross`/`macd_cross`/`donchian`/`supertrend`。
 - **减无效交易**：提高 `reversion_bps` / `momentum_bps` / `breakout_bps`，加 `cooldown_sec` 与亏损后 `loss_cooldown_sec`（文献：短周期毛利常 < taker 往返成本）。
 - **非对称出场**：`stop_loss_abs_pnl_usdt`（默认 8）可在低于 `min_close` 时仍切亏损；`take_profit_abs_pnl_usdt`（默认 18）让利润侧更宽。`min_close_abs_pnl_usdt=10` 仍挡 scratch。
 - **Funding**：公开 REST `premiumIndex`（无 key）轮询；`|funding| ≥ pause_funding_abs` 时暂停逆资金费方向的新开仓。
@@ -113,7 +126,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 1. 聚合新闻标题关键词分数（或 CryptoPanic 投票）→ `bullish` / `bearish` / `neutral`
 2. 对关键词相关的未关闭 Polymarket 市场做成交量加权 YES 均价
 3. 映射为：`bias`、`size_multiplier`、各策略 `enabled` / `weights`
-   - 偏多/偏空时抬高 `tick_momentum` / `range_breakout` / `ma_crossover`，压低 `mean_reversion`
+   - 偏多/偏空时抬高动量/突破/`ema_cross`/`macd_cross`/`donchian`/`supertrend`/`ma_crossover`，压低 `mean_reversion` / `rsi_reversion` / `bollinger_bounce`
    - 新闻与 Polymarket **冲突** → 强制中性并 dampen 仓位；**仅对齐**时启用 `poly_news`
    - 叠加 2026-10-26 `by_strategy` 表现先验（MR 手续费拖累 → 降权）
 4. daemon 下单时按 weight × size_multiplier 缩放 `qty`（仍走纸账户）
@@ -146,7 +159,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `daemon.auto_trade` | `true` | 策略信号自动路由到纸交易 |
 | `daemon.review_at` | `01:00` | 本地墙钟生成「昨天」复盘 |
 | `daemon.paper_dir` | `data/paper` | 根目录；多策略为子目录 |
-| `strategies` | 五策略 pack（含 `poly_news`） | 非空则并行多账户 |
+| `strategies` | 先验 + 量化子集（默认约 9 本） | 非空则并行多账户；注释块可开满 11 |
 | `signals.enabled` | `true` | 总开关 |
 | `signals.dir` | `data/signals` | `news-*.jsonl` / `polymarket-*.jsonl` / `steering-*.jsonl` + `latest.json` |
 | `signals.news.provider` | `auto` | `rss` \| `cryptopanic` \| `auto` |

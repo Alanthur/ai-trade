@@ -50,11 +50,17 @@ func DefaultConfig() Config {
 			// 2026-10-26: MR 32 fills / 6.43 fees / -0.52 PnL → cut hard
 			"mean_reversion": 0.45,
 			// sparse losers; keep modest until more sample
-			"tick_momentum": 0.95,
-			"range_breakout": 1.05,
-			"ma_crossover":   1.15,
-			"poly_news":      0.85,
-			"manual":         1.0,
+			"tick_momentum":     0.95,
+			"range_breakout":    1.05,
+			"ma_crossover":      1.15,
+			"poly_news":         0.85,
+			"rsi_reversion":     0.7,  // MR-family; start conservative
+			"bollinger_bounce":  0.75,
+			"ema_cross":         1.1,
+			"macd_cross":        1.05,
+			"donchian_breakout": 1.05,
+			"supertrend":        1.0,
+			"manual":            1.0,
 		},
 	}
 }
@@ -222,27 +228,45 @@ func isDirectionalUp(title string) bool {
 
 func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (map[string]bool, map[string]float64) {
 	enabled := map[string]bool{
-		"ma_crossover":   true,
-		"tick_momentum":  true,
-		"mean_reversion": true,
-		"range_breakout": true,
-		"poly_news":      true,
-		"manual":         true,
+		"ma_crossover":      true,
+		"tick_momentum":     true,
+		"mean_reversion":    true,
+		"range_breakout":    true,
+		"poly_news":         true,
+		"rsi_reversion":     true,
+		"bollinger_bounce":  true,
+		"ema_cross":         true,
+		"macd_cross":        true,
+		"donchian_breakout": true,
+		"supertrend":        true,
+		"manual":            true,
 	}
 	weights := map[string]float64{
-		"ma_crossover":   1.0,
-		"tick_momentum":  1.0,
-		"mean_reversion": 1.0,
-		"range_breakout": 1.0,
-		"poly_news":      0.0,
-		"manual":         1.0,
+		"ma_crossover":      1.0,
+		"tick_momentum":     1.0,
+		"mean_reversion":    1.0,
+		"range_breakout":    1.0,
+		"poly_news":         0.0,
+		"rsi_reversion":     1.0,
+		"bollinger_bounce":  1.0,
+		"ema_cross":         1.0,
+		"macd_cross":        1.0,
+		"donchian_breakout": 1.0,
+		"supertrend":        1.0,
+		"manual":            1.0,
 	}
 	switch bias {
 	case BiasLong, BiasShort:
 		// Directional regime: favour momentum/breakout/MA; cut MR (trend fades fail).
 		weights["tick_momentum"] = 1.45
 		weights["range_breakout"] = 1.3
+		weights["donchian_breakout"] = 1.3
+		weights["ema_cross"] = 1.25
+		weights["macd_cross"] = 1.2
+		weights["supertrend"] = 1.2
 		weights["mean_reversion"] = 0.35
+		weights["rsi_reversion"] = 0.4
+		weights["bollinger_bounce"] = 0.4
 		weights["ma_crossover"] = 1.2
 		if aligned {
 			weights["poly_news"] = 1.1
@@ -254,8 +278,14 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 	default:
 		// Chop / neutral: favour mean reversion modestly but keep prior damp from fee bleed day.
 		weights["mean_reversion"] = 0.95
+		weights["rsi_reversion"] = 1.05
+		weights["bollinger_bounce"] = 1.0
 		weights["tick_momentum"] = 0.65
 		weights["range_breakout"] = 0.75
+		weights["donchian_breakout"] = 0.7
+		weights["ema_cross"] = 0.85
+		weights["macd_cross"] = 0.85
+		weights["supertrend"] = 0.8
 		weights["ma_crossover"] = 1.0
 		enabled["poly_news"] = false
 		weights["poly_news"] = 0
@@ -266,7 +296,10 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["poly_news"] = 0
 		weights["tick_momentum"] *= 0.7
 		weights["range_breakout"] *= 0.7
+		weights["donchian_breakout"] *= 0.7
 		weights["mean_reversion"] *= 0.7
+		weights["rsi_reversion"] *= 0.7
+		weights["bollinger_bounce"] *= 0.7
 	}
 	for k, p := range priors {
 		if p <= 0 {
