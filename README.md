@@ -28,6 +28,9 @@ go run ./cmd/aitrade -smoke
 
 # 信号冒烟：拉一次新闻 + Polymarket + steering（HTTP 失败则用静态夹具）并写入 data/signals/
 go run ./cmd/aitrade -smoke-signals
+
+# 5m K 线出图冒烟：收一点活行情（不足则合成）→ 立刻写 PNG 到 data/charts/（不等 2h）
+go run ./cmd/aitrade -smoke-chart
 ```
 
 进程内完成：
@@ -37,6 +40,7 @@ go run ./cmd/aitrade -smoke-signals
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
 4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 ~10 USDT 开仓波动 / 平仓盈亏门槛**（小波动不开；微利不平）
 5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
+6. **5m 图**：把 1m K 线聚合成 5m OHLC；本地时区每 **2 小时**（对齐整点）写 PNG 到 `data/charts/`（纯 Go，无需 Chrome）
 
 ### 开仓波动门槛与平仓 PnL 门槛（默认 10 USDT）
 
@@ -168,6 +172,20 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `signals.polymarket.poll_interval_sec` | `180` | Gamma 搜索轮询 |
 | `signals.polymarket.keywords` | bitcoin/ethereum/… | 市场搜索词 |
 | `signals.steering.*` | 见 YAML | 对齐阈值与仓位倍数上下限 |
+| `charts.enabled` | `true` | 5m K 线聚合 + 定时出图 |
+| `charts.interval` | `5m` | 聚合目标周期 |
+| `charts.render_every` | `2h` | 出图间隔（本地墙钟对齐） |
+| `charts.lookback` | `48` | 图上最近 N 根（约 4h 上下文；≥24 可盖住 2h 窗） |
+| `charts.output_dir` | `data/charts` | PNG 目录，文件名如 `BTCUSDT-5m-YYYYMMDD-HH.png` |
+| `charts.persist_dir` | `data/klines/5m` | 可选 JSON 持久化 closed 5m bars |
+| `charts.color_style` | `ashare` | `ashare`=涨红跌绿（与 TRADE 控制台一致）；`western`=涨绿跌红 |
+
+### 5 分钟 K 线出图
+
+- 收盘 1m → 内存聚合成 5m；可选写入 `data/klines/5m/<SYMBOL>.json`
+- 纯 Go `image/png` 蜡烛图（`internal/charts`），Windows 无需 Chrome / 浏览器
+- 配色默认 **A 股习惯：涨红 / 跌绿**（与成交 `TRADE` 行一致）；可改 `western`
+- 常驻时按 `render_every` 对齐本地时钟出图；`-smoke-chart` 立刻各写一张 BTC/ETH PNG
 
 ### 启用方式
 
@@ -191,6 +209,7 @@ go run ./cmd/paper -smoke -symbol BTCUSDT  # 单次手动纸交易冒烟
 go run ./cmd/review                        # 单独生成复盘（默认今天；扫描多策略子目录）
 go run ./cmd/review -smoke
 go run ./cmd/aitrade -smoke-signals        # 新闻/Polymarket/steering 冒烟
+go run ./cmd/aitrade -smoke-chart          # 5m K 线 PNG 冒烟 → data/charts/
 ```
 
 ### 日终指标口径
@@ -214,7 +233,8 @@ cmd/aitrade                  # ★ 唯一常驻入口
 cmd/ingest|paper|viewer|review   # 调试薄工具
 internal/daemon              # 进程编排：行情 + 多策略 + 信号 + 纸交易 + 01:00 调度
 internal/exchange            # Venue 接口；binance 实现；usstock 占位
-internal/market              # Cache + JSON FileStore
+internal/market              # Cache + JSON FileStore + 1m→5m BarAggregator
+internal/charts              # 纯 Go 蜡烛图 PNG（无 Chrome）
 internal/paper               # 模拟账户 / 撮合 / OrderRouter（fills 含 strategy_id）
 internal/risk                # 回撤 / 杠杆；PoolGuard 跨策略合计
 internal/signals/news        # NewsProvider（RSS / CryptoPanic / auto）
@@ -228,6 +248,8 @@ configs/                     # YAML
 data/paper/<strategy_id>/    # 每策略成交/权益 JSONL
 data/signals/                # 新闻 / Polymarket / steering 快照
 data/reviews/                # 日终复盘
+data/klines/5m/              # 可选 5m OHLC JSON
+data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 ```
 
 ## 一期进度
@@ -242,6 +264,7 @@ data/reviews/                # 日终复盘
 - [x] 新闻驱动转向 + Polymarket 公开赔率（纸交易；`-smoke-signals`）
 - [x] 开/平仓最低约 10 USDT 经济意义门槛（YAML 可配；`-smoke` 临时关闭）
 - [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
+- [x] 5m K 线聚合 + 每 2h 纯 Go PNG 出图（`-smoke-chart`；0.13）
 
 ### 重启常驻 daemon
 
