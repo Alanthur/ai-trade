@@ -156,8 +156,16 @@ signals:
     align_boost: 0.2
 
 # 5m candlestick PNGs from live 1m klines (pure Go, no Chrome).
-# Retention: only 5m OHLC (symbol+open_time+O/H/L/C); building buffer dropped on close;
-# persist_dir JSONL trimmed to lookback — never stores ticks/1m raw streams.
+# Retention: ONLY sealed 5m OHLC (symbol+open_time+O/H/L/C). Tick/1m/trade detail is
+# never kept — 1m/tick only fold into an ephemeral building buffer that is discarded
+# on bar close. persist_dir JSONL trimmed to lookback; charts never read raw feeds.
+#
+# Schedule (local TZ, render_every=2h): fire at window-end + 1m, then draw the previous
+# complete wall-clock window only (open_time ∈ [start,end)). Example:
+#   13:01 → 11:00–13:00 | 15:01 → 13:00–15:00 | 17:01 → 15:00–17:00
+# Each PNG has ~24×5m candles (gaps OK if some bars missing; no older lookback fill).
+# Filename: BTCUSDT-5m-20261027-1500-1700.png
+# lookback = OHLC retention (≥24); NOT the number of candles forced onto the chart.
 # Color: ashare = up red / down green (matches TRADE console); western = opposite.
 charts:
   enabled: true

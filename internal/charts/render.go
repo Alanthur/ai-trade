@@ -35,9 +35,18 @@ type RenderOptions struct {
 	Loc *time.Location
 	// ColorStyle: "ashare" (default, up=red/down=green) or "western" (up=green/down=red).
 	ColorStyle string
+	// WindowStart / WindowEnd (half-open) fix the X-axis span to the wall-clock
+	// chart window. Candles are placed by open_time so missing bars leave gaps
+	// instead of pulling older lookback bars.
+	WindowStart time.Time
+	WindowEnd   time.Time
+	// BarInterval e.g. 5m — used with the window to size slots (~24 for 2h).
+	BarInterval time.Duration
 }
 
 // RenderCandles writes a candlestick PNG for bars (oldest → newest) to path.
+// When WindowStart/End are set, the X-axis covers that full window and each
+// candle is positioned by open_time (gaps OK; do not densify missing slots).
 func RenderCandles(path string, bars []exchange.Kline, opts RenderOptions) error {
 	if len(bars) == 0 {
 		return fmt.Errorf("charts: no bars to render")
@@ -83,15 +92,36 @@ func RenderCandles(path string, bars []exchange.Kline, opts RenderOptions) error
 	lo -= pad
 	hi += pad
 
+	winStart, winEnd := opts.WindowStart, opts.WindowEnd
+	useWindow := !winStart.IsZero() && winEnd.After(winStart)
+	barIv := opts.BarInterval
+	if barIv <= 0 {
+		barIv = 5 * time.Minute
+	}
+	slots := len(bars)
+	if useWindow {
+		slots = int(winEnd.Sub(winStart) / barIv)
+		if slots < 1 {
+			slots = 1
+		}
+	}
+
 	title := opts.Title
 	if title == "" {
 		title = string(bars[0].Symbol) + " " + string(bars[0].Interval)
 	}
 	drawString(img, 10, 12, title, colorText)
-	drawString(img, 10, 24, fmt.Sprintf("bars=%d  %s -> %s",
-		len(bars),
-		bars[0].OpenTime.In(loc).Format("01-02 15:04"),
-		bars[len(bars)-1].OpenTime.In(loc).Format("01-02 15:04")), colorAxis)
+	if useWindow {
+		drawString(img, 10, 24, fmt.Sprintf("bars=%d/%d  %s -> %s",
+			len(bars), slots,
+			winStart.In(loc).Format("01-02 15:04"),
+			winEnd.In(loc).Format("01-02 15:04")), colorAxis)
+	} else {
+		drawString(img, 10, 24, fmt.Sprintf("bars=%d  %s -> %s",
+			len(bars),
+			bars[0].OpenTime.In(loc).Format("01-02 15:04"),
+			bars[len(bars)-1].OpenTime.In(loc).Format("01-02 15:04")), colorAxis)
+	}
 
 	// Grid + price labels
 	for i := 0; i <= 4; i++ {
@@ -103,16 +133,29 @@ func RenderCandles(path string, bars []exchange.Kline, opts RenderOptions) error
 	// Frame
 	rect(img, padL, padT, padL+plotW, padT+plotH, colorAxis)
 
-	n := len(bars)
-	slot := float64(plotW) / float64(n)
+	slot := float64(plotW) / float64(slots)
 	bodyW := int(math.Max(2, math.Min(14, slot*0.6)))
+	winDur := winEnd.Sub(winStart)
 
 	for i, b := range bars {
 		o := parseF(b.Open)
 		c := parseF(b.Close)
 		hgh := parseF(b.High)
 		lw := parseF(b.Low)
-		cx := padL + int((float64(i)+0.5)*slot)
+		var cx int
+		if useWindow {
+			frac := b.OpenTime.Sub(winStart).Seconds() / winDur.Seconds()
+			if frac < 0 {
+				frac = 0
+			}
+			if frac > 1 {
+				frac = 1
+			}
+			// Center candle in its 5m slot within the fixed window.
+			cx = padL + int((frac+0.5/float64(slots))*float64(plotW))
+		} else {
+			cx = padL + int((float64(i)+0.5)*slot)
+		}
 		yO := priceY(o, lo, hi, padT, plotH)
 		yC := priceY(c, lo, hi, padT, plotH)
 		yH := priceY(hgh, lo, hi, padT, plotH)
@@ -135,14 +178,24 @@ func RenderCandles(path string, bars []exchange.Kline, opts RenderOptions) error
 		fillRect(img, cx-bodyW/2, top, cx+bodyW/2, bot, col)
 	}
 
-	// X labels: first / mid / last
-	for _, idx := range []int{0, n / 2, n - 1} {
-		if idx < 0 || idx >= n {
-			continue
+	// X labels: window start / mid / end (or first/mid/last bar)
+	if useWindow {
+		for _, frac := range []float64{0, 0.5, 1} {
+			x := padL + int(frac*float64(plotW))
+			t := winStart.Add(time.Duration(frac * float64(winDur)))
+			label := t.In(loc).Format("15:04")
+			drawString(img, x-12, padT+plotH+8, label, colorAxis)
 		}
-		x := padL + int((float64(idx)+0.5)*slot)
-		label := bars[idx].OpenTime.In(loc).Format("15:04")
-		drawString(img, x-12, padT+plotH+8, label, colorAxis)
+	} else {
+		n := len(bars)
+		for _, idx := range []int{0, n / 2, n - 1} {
+			if idx < 0 || idx >= n {
+				continue
+			}
+			x := padL + int((float64(idx)+0.5)*slot)
+			label := bars[idx].OpenTime.In(loc).Format("15:04")
+			drawString(img, x-12, padT+plotH+8, label, colorAxis)
+		}
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -159,17 +212,21 @@ func RenderCandles(path string, bars []exchange.Kline, opts RenderOptions) error
 	return nil
 }
 
-// ChartFileName builds e.g. BTCUSDT-5m-20261027-14.png in local TZ.
-func ChartFileName(symbol exchange.Symbol, interval exchange.KlineInterval, at time.Time, loc *time.Location) string {
+// ChartFileName builds e.g. BTCUSDT-5m-20261027-1500-1700.png in local TZ.
+func ChartFileName(symbol exchange.Symbol, interval exchange.KlineInterval, start, end time.Time, loc *time.Location) string {
 	if loc == nil {
 		loc = time.Local
 	}
-	at = at.In(loc)
+	start = start.In(loc)
+	end = end.In(loc)
 	iv := string(interval)
 	if iv == "" {
 		iv = "5m"
 	}
-	return fmt.Sprintf("%s-%s-%s.png", symbol, iv, at.Format("20060102-15"))
+	return fmt.Sprintf("%s-%s-%s-%s.png",
+		symbol, iv,
+		start.Format("20060102-1504"),
+		end.Format("1504"))
 }
 
 func priceRange(bars []exchange.Kline) (lo, hi float64) {

@@ -39,9 +39,14 @@ func TestRenderCandlesPNG(t *testing.T) {
 		})
 		px = c
 	}
+	winStart := base
+	winEnd := base.Add(2 * time.Hour)
 	if err := RenderCandles(path, bars, RenderOptions{
-		Title: "BTCUSDT 5m (A-share: up=red down=green)",
-		Loc:   time.UTC,
+		Title:       "BTCUSDT 5m (A-share: up=red down=green)",
+		Loc:         time.UTC,
+		WindowStart: winStart,
+		WindowEnd:   winEnd,
+		BarInterval: 5 * time.Minute,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -56,9 +61,10 @@ func TestRenderCandlesPNG(t *testing.T) {
 
 func TestChartFileName(t *testing.T) {
 	loc := time.FixedZone("CST", 8*3600)
-	at := time.Date(2026, 10, 27, 14, 30, 0, 0, loc)
-	got := ChartFileName("BTCUSDT", exchange.Interval5m, at, loc)
-	if got != "BTCUSDT-5m-20261027-14.png" {
+	start := time.Date(2026, 10, 27, 15, 0, 0, 0, loc)
+	end := time.Date(2026, 10, 27, 17, 0, 0, 0, loc)
+	got := ChartFileName("BTCUSDT", exchange.Interval5m, start, end, loc)
+	if got != "BTCUSDT-5m-20261027-1500-1700.png" {
 		t.Fatalf("got %s", got)
 	}
 }

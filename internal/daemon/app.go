@@ -50,6 +50,9 @@ type Options struct {
 	SmokeSignals bool
 	// SmokeChart aggregates briefly then renders 5m candlestick PNGs once and exits.
 	SmokeChart bool
+	// ChartWindow optional override for smoke/render: window start
+	// (e.g. "2026-10-27T15:00" or "20261027-1500"); end = start + render_every.
+	ChartWindow string
 	// StrategyNotes / CompareNotes optional review placeholders.
 	StrategyNotes string
 	CompareNotes  string
@@ -323,7 +326,7 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Signals.Steering.PollIntervalSec)
 	}
 	if a.bars != nil && (a.cfg.Charts.ChartsEnabled() || a.opts.SmokeChart) {
-		fmt.Printf("charts=on interval=%s every=%s lookback=%d out=%s color=%s\n",
+		fmt.Printf("charts=on interval=%s every=%s lookback=%d(retention) out=%s color=%s fire=boundary+1m windowed\n",
 			a.cfg.Charts.Interval, a.cfg.Charts.RenderEvery, a.cfg.Charts.Lookback,
 			resolvePath(a.cfg.Charts.OutputDir), a.cfg.Charts.ColorStyle)
 	}

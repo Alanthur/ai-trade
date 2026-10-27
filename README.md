@@ -29,8 +29,10 @@ go run ./cmd/aitrade -smoke
 # 信号冒烟：拉一次新闻 + Polymarket + steering（HTTP 失败则用静态夹具）并写入 data/signals/
 go run ./cmd/aitrade -smoke-signals
 
-# 5m K 线出图冒烟：收一点活行情（不足则合成）→ 立刻写 PNG 到 data/charts/（不等 2h）
+# 5m K 线出图冒烟：渲染「上一完整 2h 墙钟窗口」PNG（约 24 根；不足则窗口内合成）
 go run ./cmd/aitrade -smoke-chart
+# 指定窗口起点（终点 = 起点 + render_every）：
+go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 ```
 
 进程内完成：
@@ -40,7 +42,7 @@ go run ./cmd/aitrade -smoke-chart
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
 4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 ~10 USDT 开仓波动 / 平仓盈亏门槛**（小波动不开；微利不平）
 5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
-6. **5m 图**：把 1m K 线聚合成 5m OHLC；本地时区每 **2 小时**（对齐整点）写 PNG 到 `data/charts/`（纯 Go，无需 Chrome）
+6. **5m 图**：1m/tick 只折进临时 OHLC；本地时区每 **2h** 在窗口结束 **:01** 出图（如 17:01→15:00–17:00，约 24 根同图）到 `data/charts/`（纯 Go）
 
 ### 开仓波动门槛与平仓 PnL 门槛（默认 10 USDT）
 
@@ -174,19 +176,21 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `signals.steering.*` | 见 YAML | 对齐阈值与仓位倍数上下限 |
 | `charts.enabled` | `true` | 5m K 线聚合 + 定时出图 |
 | `charts.interval` | `5m` | 聚合目标周期 |
-| `charts.render_every` | `2h` | 出图间隔（本地墙钟对齐） |
-| `charts.lookback` | `48` | 图上最近 N 根（约 4h 上下文；≥24 可盖住 2h 窗） |
-| `charts.output_dir` | `data/charts` | PNG 目录，文件名如 `BTCUSDT-5m-YYYYMMDD-HH.png` |
+| `charts.render_every` | `2h` | 墙钟窗口长度；结束 +1m 出图（17:01→15:00–17:00） |
+| `charts.lookback` | `48` | **仅 OHLC 留存**（≥24）；图上蜡烛数由窗口决定，非 lookback |
+| `charts.output_dir` | `data/charts` | PNG 目录，如 `BTCUSDT-5m-20261027-1500-1700.png` |
 | `charts.persist_dir` | `data/klines/5m` | 可选 JSONL 仅 OHLC（按 lookback 滚动） |
 | `charts.color_style` | `ashare` | `ashare`=涨红跌绿（与 TRADE 控制台一致）；`western`=涨绿跌红 |
 
 ### 5 分钟 K 线出图
 
-- 活行情 1m/tick **只折进当前桶的临时 OHLC**；5m 收盘确认后立刻丢掉该缓冲，**不保留** tick 列表或 1m 明细
-- 内存与落盘都只留 `symbol + open_time + O/H/L/C`；`data/klines/5m/<SYMBOL>.jsonl` 按 `lookback` 滚动淘汰，禁止堆积原始行情
-- 出图只读上述 OHLC 序列；纯 Go `image/png`（`internal/charts`），Windows 无需 Chrome
-- 配色默认 **A 股习惯：涨红 / 跌绿**（与成交 `TRADE` 行一致）；可改 `western`
-- 常驻时按 `render_every` 对齐本地时钟出图；`-smoke-chart` 立刻各写一张 BTC/ETH PNG
+- **只留 OHLC**：活行情 1m/tick 只折进当前桶临时缓冲；5m 收盘后立刻丢弃；**永不**保留 tick / 1m / 成交明细
+- 内存与落盘仅 `symbol + open_time + O/H/L/C`；`data/klines/5m/<SYMBOL>.jsonl` 按 `lookback` 滚动
+- **调度**（本地时区，`render_every=2h`）：每个完整窗口结束后的 **:01** 出图一次  
+  - `13:01` → `11:00–13:00`；`15:01` → `13:00–15:00`；`17:01` → `15:00–17:00`
+- **一张图 = 该窗口内全部 5m 棒**（约 24 根；`open_time ∈ [start,end)`）；缺棒留空，**不**用窗外旧棒填 lookback
+- 出图只读上述 OHLC；纯 Go `image/png`（`internal/charts`），Windows 无需 Chrome
+- 配色默认 **A 股习惯：涨红 / 跌绿**；`-smoke-chart` 渲染上一完整窗口（可用 `-window` 指定起点）
 
 ### 启用方式
 
@@ -210,7 +214,8 @@ go run ./cmd/paper -smoke -symbol BTCUSDT  # 单次手动纸交易冒烟
 go run ./cmd/review                        # 单独生成复盘（默认今天；扫描多策略子目录）
 go run ./cmd/review -smoke
 go run ./cmd/aitrade -smoke-signals        # 新闻/Polymarket/steering 冒烟
-go run ./cmd/aitrade -smoke-chart          # 5m K 线 PNG 冒烟 → data/charts/
+go run ./cmd/aitrade -smoke-chart          # 上一完整 2h 窗口 PNG → data/charts/
+go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 ```
 
 ### 日终指标口径
@@ -265,7 +270,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 新闻驱动转向 + Polymarket 公开赔率（纸交易；`-smoke-signals`）
 - [x] 开/平仓最低约 10 USDT 经济意义门槛（YAML 可配；`-smoke` 临时关闭）
 - [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
-- [x] 5m K 线聚合 + 每 2h 纯 Go PNG 出图（`-smoke-chart`；0.13）
+- [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 
 ### 重启常驻 daemon
 

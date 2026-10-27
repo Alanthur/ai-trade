@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.13.0-five-minute-charts"
+const Version = "0.13.1-chart-window-fix"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -151,13 +151,15 @@ type ChartsConfig struct {
 	Enabled *bool `yaml:"enabled"`
 	// Interval e.g. "5m" (default 5m).
 	Interval string `yaml:"interval"`
-	// RenderEvery e.g. "2h" — how often to write PNGs (default 2h); aligned to local clock when possible.
+	// RenderEvery e.g. "2h" — wall-clock chart window length + schedule cadence (default 2h).
+	// Scheduler fires at each window end + 1m (e.g. 17:01 for the 15:00–17:00 window).
 	RenderEvery string `yaml:"render_every"`
-	// Lookback number of higher-interval bars to draw (default 48; ~4h of 5m).
+	// Lookback is OHLC retention only (memory + JSONL), not the candle count on a chart.
+	// Default 48 (≥ one 2h/5m window of 24 bars). Charts draw open_time ∈ [windowStart, windowEnd).
 	Lookback int `yaml:"lookback"`
 	// OutputDir for PNG files (default data/charts).
 	OutputDir string `yaml:"output_dir"`
-	// PersistDir optional JSON dump of closed bars (default data/klines/5m). Empty disables.
+	// PersistDir optional JSONL of sealed OHLC only (default data/klines/5m). Empty disables.
 	PersistDir string `yaml:"persist_dir"`
 	// ColorStyle: "ashare" = up red / down green (default); "western" = up green / down red.
 	ColorStyle string `yaml:"color_style"`
