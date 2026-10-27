@@ -154,3 +154,14 @@ signals:
     size_mult_min: 0.4
     size_mult_max: 1.35
     align_boost: 0.2
+
+# 5m candlestick PNGs from live 1m klines (pure Go, no Chrome).
+# Color: ashare = up red / down green (matches TRADE console); western = opposite.
+charts:
+  enabled: true
+  interval: 5m
+  render_every: 2h
+  lookback: 48
+  output_dir: data/charts
+  persist_dir: data/klines/5m
+  color_style: ashare

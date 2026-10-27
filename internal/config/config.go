@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.12.0-quant-strategy-pack"
+const Version = "0.13.0-five-minute-charts"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -25,6 +25,8 @@ type Root struct {
 	Strategies []StrategyConfig `yaml:"strategies"`
 	// Signals configures news + Polymarket steering (paper only).
 	Signals SignalsConfig `yaml:"signals"`
+	// Charts configures 5m candlestick PNG rendering from live 1m bars.
+	Charts ChartsConfig `yaml:"charts"`
 }
 
 type MarketConfig struct {
@@ -141,6 +143,32 @@ type DaemonConfig struct {
 	ReviewsDir string `yaml:"reviews_dir"`
 	// PersistQuotesEvery is how often to flush quotes JSON (seconds; default 2).
 	PersistQuotesEverySec int `yaml:"persist_quotes_every_sec"`
+}
+
+// ChartsConfig controls higher-interval OHLC aggregation and PNG rendering.
+type ChartsConfig struct {
+	// Enabled master switch (default true).
+	Enabled *bool `yaml:"enabled"`
+	// Interval e.g. "5m" (default 5m).
+	Interval string `yaml:"interval"`
+	// RenderEvery e.g. "2h" — how often to write PNGs (default 2h); aligned to local clock when possible.
+	RenderEvery string `yaml:"render_every"`
+	// Lookback number of higher-interval bars to draw (default 48; ~4h of 5m).
+	Lookback int `yaml:"lookback"`
+	// OutputDir for PNG files (default data/charts).
+	OutputDir string `yaml:"output_dir"`
+	// PersistDir optional JSON dump of closed bars (default data/klines/5m). Empty disables.
+	PersistDir string `yaml:"persist_dir"`
+	// ColorStyle: "ashare" = up red / down green (default); "western" = up green / down red.
+	ColorStyle string `yaml:"color_style"`
+}
+
+// ChartsEnabled returns whether chart rendering is on (default true).
+func (c ChartsConfig) ChartsEnabled() bool {
+	if c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
 }
 
 // SignalsConfig controls news/Polymarket polling and strategy steering.
@@ -361,6 +389,20 @@ func Default() Root {
 			},
 		},
 		Signals: defaultSignals(),
+		Charts:  defaultCharts(),
+	}
+}
+
+func defaultCharts() ChartsConfig {
+	on := true
+	return ChartsConfig{
+		Enabled:     &on,
+		Interval:    "5m",
+		RenderEvery: "2h",
+		Lookback:    48,
+		OutputDir:   "data/charts",
+		PersistDir:  "data/klines/5m",
+		ColorStyle:  "ashare",
 	}
 }
 
@@ -531,6 +573,34 @@ func mergeRoot(base, overlay Root) Root {
 		out.Strategies = overlay.Strategies
 	}
 	out.Signals = mergeSignals(out.Signals, overlay.Signals)
+	out.Charts = mergeCharts(out.Charts, overlay.Charts)
+	return out
+}
+
+func mergeCharts(base, overlay ChartsConfig) ChartsConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.Interval != "" {
+		out.Interval = overlay.Interval
+	}
+	if overlay.RenderEvery != "" {
+		out.RenderEvery = overlay.RenderEvery
+	}
+	if overlay.Lookback != 0 {
+		out.Lookback = overlay.Lookback
+	}
+	if overlay.OutputDir != "" {
+		out.OutputDir = overlay.OutputDir
+	}
+	// PersistDir: allow explicit empty via sentinel? Keep non-empty overlay only.
+	if overlay.PersistDir != "" {
+		out.PersistDir = overlay.PersistDir
+	}
+	if overlay.ColorStyle != "" {
+		out.ColorStyle = overlay.ColorStyle
+	}
 	return out
 }
 
@@ -679,6 +749,32 @@ func applyDefaults(cfg *Root) {
 		cfg.Strategies[i] = withStrategyDefaults(cfg.Strategies[i], def.Strategy)
 	}
 	applySignalsDefaults(&cfg.Signals)
+	applyChartsDefaults(&cfg.Charts)
+}
+
+func applyChartsDefaults(c *ChartsConfig) {
+	def := defaultCharts()
+	if c.Enabled == nil {
+		c.Enabled = def.Enabled
+	}
+	if c.Interval == "" {
+		c.Interval = def.Interval
+	}
+	if c.RenderEvery == "" {
+		c.RenderEvery = def.RenderEvery
+	}
+	if c.Lookback <= 0 {
+		c.Lookback = def.Lookback
+	}
+	if c.OutputDir == "" {
+		c.OutputDir = def.OutputDir
+	}
+	if c.PersistDir == "" {
+		c.PersistDir = def.PersistDir
+	}
+	if c.ColorStyle == "" {
+		c.ColorStyle = def.ColorStyle
+	}
 }
 
 func applySignalsDefaults(s *SignalsConfig) {
