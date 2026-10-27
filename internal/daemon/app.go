@@ -48,6 +48,8 @@ type Options struct {
 	SmokeAutoTrade bool
 	// SmokeSignals refreshes news/Polymarket/steering once (real HTTP with static fallback) then exits.
 	SmokeSignals bool
+	// SmokeChart aggregates briefly then renders 5m candlestick PNGs once and exits.
+	SmokeChart bool
 	// StrategyNotes / CompareNotes optional review placeholders.
 	StrategyNotes string
 	CompareNotes  string
@@ -94,6 +96,10 @@ type App struct {
 	fundingCli *binance.FundingClient
 	fundingMu  sync.Mutex
 	funding    map[exchange.Symbol]float64 // signed last funding rate
+
+	// 5m (or configured) OHLC aggregation + optional JSON persist + PNG scheduler.
+	bars       *market.BarAggregator
+	klineStore *market.KlineStore
 }
 
 // New builds a daemon App (does not start I/O).
@@ -205,6 +211,7 @@ func New(opts Options) (*App, error) {
 		app.fundingPauseAbs = 0
 	}
 	app.initSignals()
+	app.initCharts()
 	return app, nil
 }
 
@@ -315,6 +322,11 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Signals.Polymarket.Enabled == nil || *a.cfg.Signals.Polymarket.Enabled,
 			a.cfg.Signals.Steering.PollIntervalSec)
 	}
+	if a.bars != nil && (a.cfg.Charts.ChartsEnabled() || a.opts.SmokeChart) {
+		fmt.Printf("charts=on interval=%s every=%s lookback=%d out=%s color=%s\n",
+			a.cfg.Charts.Interval, a.cfg.Charts.RenderEvery, a.cfg.Charts.Lookback,
+			resolvePath(a.cfg.Charts.OutputDir), a.cfg.Charts.ColorStyle)
+	}
 
 	if a.opts.SmokeSignals {
 		return a.runSmokeSignals(ctx)
@@ -366,6 +378,13 @@ func (a *App) Run(ctx context.Context) error {
 			a.fundingLoop(ctx)
 		}()
 	}
+	if a.bars != nil && a.cfg.Charts.ChartsEnabled() && !a.opts.SmokeChart {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.chartLoop(ctx)
+		}()
+	}
 
 	go func() {
 		if err := a.feed.SubscribeMarkPrice(ctx, symbols, marks); err != nil && ctx.Err() == nil {
@@ -382,6 +401,10 @@ func (a *App) Run(ctx context.Context) error {
 			errCh <- fmt.Errorf("aggTrade: %w", err)
 		}
 	}()
+
+	if a.opts.SmokeChart {
+		return a.runSmokeChart(ctx)
+	}
 
 	sched := &Scheduler{
 		Loc:      a.loc,
@@ -479,6 +502,9 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 				return
 			}
 			a.cache.UpdateKline(k)
+			if a.bars != nil {
+				a.bars.Ingest1m(k)
+			}
 			n := a.klineCount.Add(1)
 			if n <= 4 || (k.Closed && n%20 == 0) {
 				a.log.Info("kline", "symbol", k.Symbol, "close", k.Close, "closed", k.Closed, "n", n)
@@ -503,6 +529,9 @@ func (a *App) consumeTicks(ctx context.Context, ticks <-chan exchange.Tick) {
 				return
 			}
 			a.cache.UpdateTick(t)
+			if a.bars != nil {
+				a.bars.IngestTick(t)
+			}
 			n := a.tickCount.Add(1)
 			if n <= 4 || n%500 == 0 {
 				a.log.Info("tick", "symbol", t.Symbol, "price", t.Price, "n", n)
