@@ -9,7 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.11.0-strategy-optimize"
+const Version = "0.12.0-quant-strategy-pack"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -200,14 +200,15 @@ func (s SignalsConfig) SignalsEnabled() bool {
 
 // StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
-	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news | manual
+	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
+	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend | manual
 	Name string `yaml:"name"`
 	// Qty is the paper order size as a decimal string.
 	Qty string `yaml:"qty"`
 	// Leverage for opens (capped by paper.max_leverage / risk).
 	Leverage int `yaml:"leverage"`
 
-	// MA crossover (1m closes)
+	// MA / EMA crossover (1m closes)
 	FastPeriod int `yaml:"fast_period"`
 	SlowPeriod int `yaml:"slow_period"`
 
@@ -219,9 +220,34 @@ type StrategyConfig struct {
 	MarkWindow   int     `yaml:"mark_window"`
 	ReversionBPS float64 `yaml:"reversion_bps"`
 
-	// Range breakout (1m high/low)
+	// Range / Donchian breakout (1m high/low)
 	RangeBars   int     `yaml:"range_bars"`
 	BreakoutBPS float64 `yaml:"breakout_bps"`
+
+	// RSI reversion
+	RSIPeriod       int     `yaml:"rsi_period"`
+	RSIOversold     float64 `yaml:"rsi_oversold"`
+	RSIOverbought   float64 `yaml:"rsi_overbought"`
+	SlowMAPeriod    int     `yaml:"slow_ma_period"`
+	UseSlowMAFilter bool    `yaml:"use_slow_ma_filter"`
+
+	// Bollinger bounce
+	BollPeriod   int     `yaml:"boll_period"`
+	BollStdDev   float64 `yaml:"boll_std_dev"`
+	MinBandwidth float64 `yaml:"min_bandwidth"`
+
+	// MACD (falls back to fast_period/slow_period when unset)
+	MACDFast        int  `yaml:"macd_fast"`
+	MACDSlow        int  `yaml:"macd_slow"`
+	MACDSignal      int  `yaml:"macd_signal"`
+	MACDRequireZero bool `yaml:"macd_require_zero"`
+
+	// Donchian (falls back to range_bars)
+	DonchianPeriod int `yaml:"donchian_period"`
+
+	// SuperTrend
+	SuperTrendPeriod int     `yaml:"supertrend_period"`
+	SuperTrendMult   float64 `yaml:"supertrend_mult"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -311,6 +337,27 @@ func Default() Root {
 			},
 			{
 				Name: "poly_news", Qty: "0.001", Leverage: 100,
+			},
+			// Quant pack (open-source inspired). Sensible subset enabled by default;
+			// uncomment bollinger_bounce / supertrend in YAML to enable all six.
+			{
+				Name: "rsi_reversion", Qty: "0.001", Leverage: 100,
+				RSIPeriod: 14, RSIOversold: 30, RSIOverbought: 70,
+				UseSlowMAFilter: true, SlowMAPeriod: 50,
+				CooldownSec: 120, LossCooldownSec: 240,
+			},
+			{
+				Name: "ema_cross", Qty: "0.001", Leverage: 100,
+				FastPeriod: 12, SlowPeriod: 26, CooldownSec: 90, LossCooldownSec: 150,
+			},
+			{
+				Name: "macd_cross", Qty: "0.001", Leverage: 100,
+				MACDFast: 12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
+				CooldownSec: 120, LossCooldownSec: 180,
+			},
+			{
+				Name: "donchian_breakout", Qty: "0.001", Leverage: 100,
+				DonchianPeriod: 20, BreakoutBPS: 5, CooldownSec: 120, LossCooldownSec: 180,
 			},
 		},
 		Signals: defaultSignals(),
@@ -730,7 +777,7 @@ func withStrategyDefaults(c, def StrategyConfig) StrategyConfig {
 		c.BreakoutBPS = 10
 	}
 	// BreakoutBPS == 0 is valid (exact high/low break).
-	if c.BreakoutBPS == 0 && strings.EqualFold(c.Name, "range_breakout") {
+	if c.BreakoutBPS == 0 && (strings.EqualFold(c.Name, "range_breakout") || strings.EqualFold(c.Name, "donchian_breakout")) {
 		// leave 0
 	} else if c.BreakoutBPS == 0 {
 		c.BreakoutBPS = 10
@@ -740,6 +787,45 @@ func withStrategyDefaults(c, def StrategyConfig) StrategyConfig {
 	}
 	if c.SlowPeriod <= 0 {
 		c.SlowPeriod = 34
+	}
+	if c.RSIPeriod <= 0 {
+		c.RSIPeriod = 14
+	}
+	if c.RSIOversold <= 0 {
+		c.RSIOversold = 30
+	}
+	if c.RSIOverbought <= 0 {
+		c.RSIOverbought = 70
+	}
+	if c.SlowMAPeriod <= 0 {
+		c.SlowMAPeriod = 50
+	}
+	if c.BollPeriod <= 0 {
+		c.BollPeriod = 20
+	}
+	if c.BollStdDev <= 0 {
+		c.BollStdDev = 2
+	}
+	if c.MinBandwidth <= 0 {
+		c.MinBandwidth = 0.006
+	}
+	if c.MACDFast <= 0 {
+		c.MACDFast = 12
+	}
+	if c.MACDSlow <= 0 {
+		c.MACDSlow = 26
+	}
+	if c.MACDSignal <= 0 {
+		c.MACDSignal = 9
+	}
+	if c.DonchianPeriod <= 0 {
+		c.DonchianPeriod = 20
+	}
+	if c.SuperTrendPeriod <= 0 {
+		c.SuperTrendPeriod = 10
+	}
+	if c.SuperTrendMult <= 0 {
+		c.SuperTrendMult = 3
 	}
 	return c
 }

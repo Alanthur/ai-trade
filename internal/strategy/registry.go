@@ -16,6 +16,12 @@ var KnownNames = []string{
 	"mean_reversion",
 	"range_breakout",
 	"poly_news",
+	"rsi_reversion",
+	"bollinger_bounce",
+	"ema_cross",
+	"macd_cross",
+	"donchian_breakout",
+	"supertrend",
 	"manual",
 }
 
@@ -41,8 +47,8 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Leverage:          cfg.Leverage,
 			TickWindow:        cfg.TickWindow,
 			MomentumBPS:       cfg.MomentumBPS,
-			CooldownSec:        cfg.CooldownSec,
-			LossCooldownSec:    cfg.LossCooldownSec,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
 			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "mean_reversion", "meanrev", "mr":
@@ -51,8 +57,8 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Leverage:          cfg.Leverage,
 			MarkWindow:        cfg.MarkWindow,
 			ReversionBPS:      cfg.ReversionBPS,
-			CooldownSec:        cfg.CooldownSec,
-			LossCooldownSec:    cfg.LossCooldownSec,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
 			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "range_breakout", "breakout", "range":
@@ -61,8 +67,8 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Leverage:          cfg.Leverage,
 			RangeBars:         cfg.RangeBars,
 			BreakoutBPS:       cfg.BreakoutBPS,
-			CooldownSec:        cfg.CooldownSec,
-			LossCooldownSec:    cfg.LossCooldownSec,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
 			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "poly_news", "poly", "news_poly":
@@ -70,11 +76,90 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Qty:      cfg.Qty,
 			Leverage: cfg.Leverage,
 		}), nil
+	case "rsi_reversion", "rsi", "rsi_mr":
+		return NewRSIReversion(RSIReversionConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			RSIPeriod:         cfg.RSIPeriod,
+			Oversold:          cfg.RSIOversold,
+			Overbought:        cfg.RSIOverbought,
+			SlowMAPeriod:      cfg.SlowMAPeriod,
+			UseSlowMAFilter:   cfg.UseSlowMAFilter,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "bollinger_bounce", "boll", "bollinger":
+		return NewBollingerBounce(BollingerBounceConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			Period:            cfg.BollPeriod,
+			StdDev:            cfg.BollStdDev,
+			MinBandwidth:      cfg.MinBandwidth,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "ema_cross", "ema", "ema_crossover":
+		return NewEMACross(EMACrossConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			FastPeriod:        cfg.FastPeriod,
+			SlowPeriod:        cfg.SlowPeriod,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "macd_cross", "macd":
+		return NewMACDCross(MACDCrossConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			FastPeriod:        firstPositive(cfg.MACDFast, cfg.FastPeriod),
+			SlowPeriod:        firstPositive(cfg.MACDSlow, cfg.SlowPeriod),
+			SignalPeriod:      cfg.MACDSignal,
+			RequireZeroSide:   cfg.MACDRequireZero,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "donchian_breakout", "donchian":
+		period := cfg.DonchianPeriod
+		if period <= 0 {
+			period = cfg.RangeBars
+		}
+		return NewDonchianBreakout(DonchianBreakoutConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			Period:            period,
+			BreakoutBPS:       cfg.BreakoutBPS,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "supertrend", "st":
+		return NewSuperTrend(SuperTrendConfig{
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			ATRPeriod:         cfg.SuperTrendPeriod,
+			Multiplier:        cfg.SuperTrendMult,
+			CooldownSec:       cfg.CooldownSec,
+			LossCooldownSec:   cfg.LossCooldownSec,
+			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
 	case "manual":
 		return Manual{}, nil
 	default:
 		return nil, fmt.Errorf("strategy: unknown name %q (want %s)", cfg.Name, strings.Join(KnownNames, "|"))
 	}
+}
+
+func firstPositive(vals ...int) int {
+	for _, v := range vals {
+		if v > 0 {
+			return v
+		}
+	}
+	return 0
 }
 
 // NewAllFromConfig builds the enabled strategy set.

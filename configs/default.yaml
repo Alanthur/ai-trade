@@ -1,6 +1,6 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.11 strategy-optimize: regime gates, higher thresholds, cooldown, asymmetric exits, funding pause.
+# v0.12 quant-strategy-pack: RSI/Boll/EMA/MACD/Donchian/SuperTrend (signal logic only; no BBGO vendor).
 # Honesty: no algorithm ensures profit — aim for better net expectancy / less fee bleed under 20% DD.
 
 market:
@@ -47,7 +47,9 @@ daemon:
   reviews_dir: data/reviews
   persist_quotes_every_sec: 2
 
-# Multi-strategy concurrent paper books — raised thresholds + cooldown vs 2026-10-26 fee bleed.
+# Multi-strategy concurrent paper books.
+# Default = prior pack + sensible quant subset (rsi/ema/macd/donchian).
+# To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend below.
 strategies:
   - name: ma_crossover
     qty: "0.001"
@@ -78,6 +80,56 @@ strategies:
   - name: poly_news
     qty: "0.001"
     leverage: 100
+  # --- quant pack (enabled subset) ---
+  - name: rsi_reversion
+    qty: "0.001"
+    leverage: 100
+    rsi_period: 14
+    rsi_oversold: 30
+    rsi_overbought: 70
+    use_slow_ma_filter: true
+    slow_ma_period: 50
+    cooldown_sec: 120
+    loss_cooldown_sec: 240
+  - name: ema_cross
+    qty: "0.001"
+    leverage: 100
+    fast_period: 12
+    slow_period: 26
+    cooldown_sec: 90
+    loss_cooldown_sec: 150
+  - name: macd_cross
+    qty: "0.001"
+    leverage: 100
+    macd_fast: 12
+    macd_slow: 26
+    macd_signal: 9
+    macd_require_zero: true
+    cooldown_sec: 120
+    loss_cooldown_sec: 180
+  - name: donchian_breakout
+    qty: "0.001"
+    leverage: 100
+    donchian_period: 20
+    breakout_bps: 5
+    cooldown_sec: 120
+    loss_cooldown_sec: 180
+  # --- enable for full quant pack ---
+  # - name: bollinger_bounce
+  #   qty: "0.001"
+  #   leverage: 100
+  #   boll_period: 20
+  #   boll_std_dev: 2
+  #   min_bandwidth: 0.006
+  #   cooldown_sec: 120
+  #   loss_cooldown_sec: 240
+  # - name: supertrend
+  #   qty: "0.001"
+  #   leverage: 100
+  #   supertrend_period: 10
+  #   supertrend_mult: 3
+  #   cooldown_sec: 120
+  #   loss_cooldown_sec: 180
 
 signals:
   enabled: true
