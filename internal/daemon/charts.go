@@ -74,26 +74,27 @@ func (a *App) initCharts() {
 	if lookback <= 0 {
 		lookback = 48
 	}
-	a.bars = market.NewBarAggregator(iv, lookback*4)
+	// Retain only lookback closed OHLC bars in memory (no 1m/tick history).
+	a.bars = market.NewBarAggregator(iv, lookback)
 	if cc.PersistDir != "" {
-		a.klineStore = market.NewKlineStore(resolvePath(cc.PersistDir))
-		// Reload persisted closed bars so charts survive restarts.
+		a.klineStore = market.NewKlineStore(resolvePath(cc.PersistDir), lookback)
+		// Reload persisted OHLC so charts survive restarts (jsonl, trimmed).
 		for _, s := range a.cfg.Symbols {
 			sym := exchange.Symbol(s)
 			bars, err := a.klineStore.LoadSymbol(sym)
 			if err != nil {
-				a.log.Warn("load 5m klines", "symbol", sym, "err", err)
+				a.log.Warn("load 5m ohlc", "symbol", sym, "err", err)
 				continue
 			}
 			if len(bars) > 0 {
 				a.bars.SeedClosed(sym, bars)
-				a.log.Info("loaded persisted klines", "symbol", sym, "bars", len(bars))
+				a.log.Info("loaded persisted 5m ohlc", "symbol", sym, "bars", len(bars))
 			}
 		}
-		a.bars.OnClosed = func(k exchange.Kline) {
-			all := a.bars.Recent(k.Symbol, a.cfg.Charts.Lookback*4, false)
-			if err := a.klineStore.SaveSymbol(k.Symbol, k.Interval, all); err != nil {
-				a.log.Warn("persist 5m kline", "symbol", k.Symbol, "err", err)
+		a.bars.OnClosed = func(b market.OHLCBar) {
+			// Rewrite trimmed OHLC window only — never raw ticks/1m.
+			if err := a.klineStore.AppendClosed(b); err != nil {
+				a.log.Warn("persist 5m ohlc", "symbol", b.Symbol, "err", err)
 			}
 		}
 	}
@@ -152,15 +153,16 @@ func (a *App) renderChartsNow(at time.Time) ([]string, error) {
 	var paths []string
 	for _, s := range a.cfg.Symbols {
 		sym := exchange.Symbol(s)
-		bars := a.bars.Recent(sym, lookback, true)
+		// Charts read OHLC series only (memory / optional jsonl) — never raw feed buffers.
+		bars := a.bars.RecentKlines(sym, lookback, true)
 		if len(bars) == 0 {
-			// Smoke / cold start: synthesize a short walk from last mark so PNG always lands.
+			// Smoke / cold start: synthesize OHLC from last mark so PNG always lands.
 			bars = a.syntheticBars(sym, lookback)
 			if len(bars) == 0 {
 				a.log.Warn("chart skip: no bars", "symbol", sym)
 				continue
 			}
-			a.log.Info("chart using synthetic bars", "symbol", sym, "n", len(bars))
+			a.log.Info("chart using synthetic ohlc", "symbol", sym, "n", len(bars))
 		}
 		name := charts.ChartFileName(sym, ivLabel, at, a.loc)
 		path := filepath.Join(outDir, name)

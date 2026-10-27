@@ -156,6 +156,8 @@ signals:
     align_boost: 0.2
 
 # 5m candlestick PNGs from live 1m klines (pure Go, no Chrome).
+# Retention: only 5m OHLC (symbol+open_time+O/H/L/C); building buffer dropped on close;
+# persist_dir JSONL trimmed to lookback — never stores ticks/1m raw streams.
 # Color: ashare = up red / down green (matches TRADE console); western = opposite.
 charts:
   enabled: true

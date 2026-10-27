@@ -177,13 +177,14 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `charts.render_every` | `2h` | 出图间隔（本地墙钟对齐） |
 | `charts.lookback` | `48` | 图上最近 N 根（约 4h 上下文；≥24 可盖住 2h 窗） |
 | `charts.output_dir` | `data/charts` | PNG 目录，文件名如 `BTCUSDT-5m-YYYYMMDD-HH.png` |
-| `charts.persist_dir` | `data/klines/5m` | 可选 JSON 持久化 closed 5m bars |
+| `charts.persist_dir` | `data/klines/5m` | 可选 JSONL 仅 OHLC（按 lookback 滚动） |
 | `charts.color_style` | `ashare` | `ashare`=涨红跌绿（与 TRADE 控制台一致）；`western`=涨绿跌红 |
 
 ### 5 分钟 K 线出图
 
-- 收盘 1m → 内存聚合成 5m；可选写入 `data/klines/5m/<SYMBOL>.json`
-- 纯 Go `image/png` 蜡烛图（`internal/charts`），Windows 无需 Chrome / 浏览器
+- 活行情 1m/tick **只折进当前桶的临时 OHLC**；5m 收盘确认后立刻丢掉该缓冲，**不保留** tick 列表或 1m 明细
+- 内存与落盘都只留 `symbol + open_time + O/H/L/C`；`data/klines/5m/<SYMBOL>.jsonl` 按 `lookback` 滚动淘汰，禁止堆积原始行情
+- 出图只读上述 OHLC 序列；纯 Go `image/png`（`internal/charts`），Windows 无需 Chrome
 - 配色默认 **A 股习惯：涨红 / 跌绿**（与成交 `TRADE` 行一致）；可改 `western`
 - 常驻时按 `render_every` 对齐本地时钟出图；`-smoke-chart` 立刻各写一张 BTC/ETH PNG
 
@@ -248,7 +249,7 @@ configs/                     # YAML
 data/paper/<strategy_id>/    # 每策略成交/权益 JSONL
 data/signals/                # 新闻 / Polymarket / steering 快照
 data/reviews/                # 日终复盘
-data/klines/5m/              # 可选 5m OHLC JSON
+data/klines/5m/              # 可选 5m OHLC JSONL（无原始行情）
 data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 ```
 
