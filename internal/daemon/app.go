@@ -468,20 +468,43 @@ func (a *App) Run(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
-		_ = a.quotes.WriteSnapshot(a.cache.Snapshot())
-		for _, b := range a.books {
-			_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
-		}
-		a.log.Info("daemon stopped",
-			"marks", a.markCount.Load(),
-			"klines", a.klineCount.Load(),
-			"ticks", a.tickCount.Load(),
-			"orders", a.orderCount.Load(),
-			"reason", ctx.Err())
-		wg.Wait()
+		a.gracefulShutdown(&wg, ctx.Err())
 		return nil
 	case err := <-errCh:
 		return err
+	}
+}
+
+// gracefulShutdown stops market WS, drains loops, flushes paper/quote writers.
+// Waits up to ShutdownTimeout for goroutines; returns afterward so main can exit.
+func (a *App) gracefulShutdown(wg *sync.WaitGroup, reason error) {
+	a.log.Info("shutdown: signal received, cleaning up", "reason", reason)
+
+	// Stop accepting / reconnecting WS; Subscribe* already honour ctx cancel.
+	_ = a.feed.Close()
+
+	if err := a.quotes.WriteSnapshot(a.cache.Snapshot()); err != nil {
+		a.log.Warn("shutdown: flush quotes", "err", err)
+	}
+	for _, b := range a.books {
+		if err := b.store.Flush(b.engine.Account().Snapshot()); err != nil {
+			a.log.Warn("shutdown: flush paper", "strategy", b.id, "err", err)
+		}
+	}
+
+	if waitGroupOrTimeout(wg, ShutdownTimeout) {
+		a.log.Info("shutdown: resources released",
+			"marks", a.markCount.Load(),
+			"klines", a.klineCount.Load(),
+			"ticks", a.tickCount.Load(),
+			"orders", a.orderCount.Load())
+	} else {
+		a.log.Warn("shutdown: timeout waiting for goroutines; continuing exit",
+			"timeout", ShutdownTimeout.String(),
+			"marks", a.markCount.Load(),
+			"klines", a.klineCount.Load(),
+			"ticks", a.tickCount.Load(),
+			"orders", a.orderCount.Load())
 	}
 }
 

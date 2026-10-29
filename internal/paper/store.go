@@ -87,3 +87,9 @@ func (s *JSONStore) WriteLatestEquity(snap Snapshot) error {
 	}
 	return os.Rename(tmp, path)
 }
+
+// Flush persists the latest equity snapshot. JSONL appends already open/close
+// per write; this is the shutdown hook for durable book state.
+func (s *JSONStore) Flush(snap Snapshot) error {
+	return s.WriteLatestEquity(snap)
+}

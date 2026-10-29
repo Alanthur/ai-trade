@@ -15,6 +15,7 @@ go build ./...
 
 # 启动 daemon：主网公开 WS + 多策略自动模拟下单 + 信号轮询 + 本地时区每天 01:00 生成「昨天」复盘
 go run ./cmd/aitrade
+# 优雅退出：Ctrl+C / SIGTERM（Windows 关控制台尽量处理）→ 停 WS/策略/图表/信号轮询、刷纸交易 JSONL → 约 12s 超时强退；成功时打印「程序成功退出」
 
 # 不必等到凌晨 1 点：立刻生成昨天复盘，然后继续常驻
 go run ./cmd/aitrade -review-now

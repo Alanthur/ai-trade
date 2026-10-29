@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"ai-trade/internal/config"
 	"ai-trade/internal/console"
@@ -56,12 +59,38 @@ func main() {
 		os.Exit(1)
 	}
 
+	// Central signal handling: Ctrl+C / SIGINT / SIGTERM; Windows console close via RegisterConsoleClose.
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	daemon.RegisterConsoleClose(stop)
 
-	if err := app.Run(ctx); err != nil && ctx.Err() == nil {
-		log.Error("daemon failed", "err", err)
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- app.Run(ctx)
+	}()
+
+	var runErr error
+	select {
+	case runErr = <-errCh:
+	case <-ctx.Done():
+		// Signal received: allow Run to finish cleanup, then force-exit if stuck.
+		select {
+		case runErr = <-errCh:
+		case <-time.After(daemon.ShutdownTimeout + 2*time.Second):
+			log.Error("shutdown timeout; forcing exit", "timeout", daemon.ShutdownTimeout.String())
+			fmt.Println("shutdown timeout: forcing exit")
+			os.Exit(1)
+		}
+	}
+
+	if runErr != nil && ctx.Err() == nil && !errors.Is(runErr, context.Canceled) {
+		log.Error("daemon failed", "err", runErr)
 		os.Exit(1)
+	}
+
+	if ctx.Err() != nil {
+		log.Info("程序成功退出")
+		fmt.Println("shutdown complete: program exited successfully")
 	}
 }
 
