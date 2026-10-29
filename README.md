@@ -51,7 +51,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 | 动作 | 规则 |
 |------|------|
 | **开仓** | 按信号 `MoveFrac` 算 `qty_needed`，使 `move_usdt = frac×mark×qty ≥ min_open_move_usdt`（默认 **10**）；再按**本策略纸账户**可用保证金 × `strategies[].leverage`（≤ `paper.max_leverage`）得到 `max_qty`。最终 `qty = clamp(max(qty_needed, yaml qty), …, max_qty)`。够则按放大后的 qty 开仓（可远大于 yaml 默认 `0.001`）；即便满保证金仍 `move_usdt <` 阈值 → **跳过**并 INFO。旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭。 |
-| **平仓 / 减仓 / 翻仓前平仓** | 若预计 `|realized_pnl| < min_close_abs_pnl_usdt` → **跳过平仓、继续持有**；INFO 日志带原因与当前 unrealized（同符号约 30s 节流一次） |
+| **平仓 / 减仓 / 翻仓前平仓** | ① 持仓未满 `min_hold_sec` → **一律跳过**（含止损）。② 满持仓后若 `|realized| < min_close` 且未触发 `stop_loss_bps`/`take_profit_bps`（或可选 abs）→ 跳过；bps 止损可在 abs 未达标时仍平。INFO 约 30s 节流 |
 
 **算例（500U × 100x BTC）**：权益 500、杠杆 100 → 约 **5 万 USDT** 名义；BTC mark=100000 时 `max_qty ≈ 0.5`。12 bps 信号要凑满 10U 波动：`qty_needed = 10 / (0.0012 × 100000) ≈ 0.083`，远小于 `max_qty` → **按 ~0.083 开仓**（不是卡在 0.001 上直接跳过）。多策略时**每个 book 各自 500U**，互不共用保证金。
 
@@ -123,9 +123,11 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 - **Regime 门控**：双均线分离 + 价格相对慢均（Coinquant ADX>25 代理）。强趋势关闭/削弱 `mean_reversion` / `rsi_reversion` / `bollinger_bounce`；震荡削弱纯动量/突破/`ema_cross`/`macd_cross`/`donchian`/`supertrend`。
 - **减无效交易**：提高 `reversion_bps` / `momentum_bps` / `breakout_bps`，加 `cooldown_sec` 与亏损后 `loss_cooldown_sec`（文献：短周期毛利常 < taker 往返成本）。
-- **非对称出场**：`stop_loss_abs_pnl_usdt`（默认 8）可在低于 `min_close` 时仍切亏损；`take_profit_abs_pnl_usdt`（默认 18）让利润侧更宽。`min_close_abs_pnl_usdt=10` 仍挡 scratch。
+- **最短持仓（0.14）**：`min_hold_sec`（默认 **60**）内禁止一切平仓/减仓/翻仓（信号、止盈、scratch、止损全挡）。选择：**min_hold 前无任何平仓**；硬强平未在纸盘实现。目标：消灭尸检里 ≤5s 闪平。
+- **按 bps 出场（0.14）**：主止损 `stop_loss_bps`（默认 **30**，应 ≥ 往返费+滑 ~16bps）；主止盈 `take_profit_bps`（默认 **50**）。旧键 `stop_loss_abs_pnl_usdt` / `take_profit_abs_pnl_usdt` 默认 **0**（弃用为 primary，仍可选手动覆盖）。
+- **与 min_close 交互**：`min_close_abs_pnl_usdt=10` 仍挡 scratch；**`stop_loss_bps` 触发时可无视 abs 下限平仓**（名义放大后固定 8U 止损≈4bps 会必亏费）。
 - **Funding**：公开 REST `premiumIndex`（无 key）轮询；`|funding| ≥ pause_funding_abs` 时暂停逆资金费方向的新开仓。
-- **硬风控**：全池回撤 ≤20% 不变。**不保证盈利**。
+- **硬风控**：全池回撤 ≤20% 不变；杠杆默认仍 **100x**。**不保证盈利**。
 
 ### 转向（steering）如何工作
 
@@ -149,9 +151,12 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.max_leverage` | `100` | 杠杆上限（风控仍强制总回撤） |
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
-| `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限；`0` 关闭。YAML 可显式写 `0` |
-| `paper.stop_loss_abs_pnl_usdt` | `8` | 亏损侧可低于 min_close 仍平；`0` 关闭 |
-| `paper.take_profit_abs_pnl_usdt` | `18` | 未实现 ≥ 此值强制止盈；`0` 关闭 |
+| `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限（挡 scratch）；`0` 关闭。YAML 可显式写 `0` |
+| `paper.min_hold_sec` | `60` | 最短持仓秒数；此前禁止一切平仓；`0` 关闭 |
+| `paper.stop_loss_bps` | `30` | 主止损：亏损/名义（bps）；可低于 min_close 仍平；`0` 关闭 |
+| `paper.take_profit_bps` | `50` | 主止盈：盈利/名义（bps）；`0` 关闭 |
+| `paper.stop_loss_abs_pnl_usdt` | `0` | （弃用 primary）可选绝对 USDT 止损；prefer bps |
+| `paper.take_profit_abs_pnl_usdt` | `0` | （可选）绝对 USDT 止盈；prefer bps |
 | `paper.pause_funding_abs` | `0.0005` | `\|funding\|` 达阈值时暂停逆势开仓；`0` 关闭 |
 | `paper.funding_poll_sec` | `60` | 公开 premiumIndex 轮询秒数 |
 | `paper.min_open_move_usdt` | `10` | 开仓：按保证金×杠杆放大 qty 后要求 `move_usdt` 下限；`0` 关闭。策略级可覆盖 |

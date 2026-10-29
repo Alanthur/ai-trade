@@ -68,11 +68,17 @@ func main() {
 	minClose := decimal.NewFromFloat(cfg.Paper.CloseAbsPnLFloor())
 	minOpen := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
 	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
+	minHold := cfg.Paper.MinHoldDuration()
+	stopBPS := decimal.NewFromFloat(cfg.Paper.StopLossBPSFloor())
+	tpBPS := decimal.NewFromFloat(cfg.Paper.TakeProfitBPSFloor())
 	if *smoke {
 		// Tiny smoke open/close would otherwise be blocked; disable gates for this run only.
 		minClose = decimal.Zero
 		minOpen = decimal.Zero
-		log.Info("smoke: economic gates disabled (min_close/min_open_target = 0)")
+		minHold = 0
+		stopBPS = decimal.Zero
+		tpBPS = decimal.Zero
+		log.Info("smoke: economic gates disabled (min_close/min_hold/min_open_target = 0)")
 	}
 
 	engine := paper.NewEngine(paper.EngineConfig{
@@ -86,6 +92,11 @@ func main() {
 		Store:                store,
 		MaxLeverage:          cfg.Paper.MaxLeverage,
 		MinCloseAbsPnLUSDT:   minClose,
+		StopLossBPS:          stopBPS,
+		TakeProfitBPS:        tpBPS,
+		StopLossAbsPnLUSDT:   decimal.NewFromFloat(cfg.Paper.StopLossFloor()),
+		TakeProfitAbsPnLUSDT: decimal.NewFromFloat(cfg.Paper.TakeProfitFloor()),
+		MinHold:              minHold,
 		MinOpenTargetPnLUSDT: minOpen,
 		MinEdgeBPS:           minEdge,
 		Log:                  log,

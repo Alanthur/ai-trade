@@ -28,7 +28,10 @@ type Position struct {
 	UnrealizedPnL decimal.Decimal `json:"unrealized_pnl"`
 	RealizedPnL   decimal.Decimal `json:"realized_pnl"` // cumulative for this symbol lifetime in account
 	MarkPrice     decimal.Decimal `json:"mark_price"`
-	UpdatedAt     time.Time       `json:"updated_at"`
+	// OpenedAt is when this symbol position was first opened (not reset on increase).
+	// Used for paper.min_hold_sec gating.
+	OpenedAt  time.Time `json:"opened_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 // Direction returns +1 for long, -1 for short.
@@ -87,15 +90,16 @@ type Snapshot struct {
 
 // PositionView is JSON-friendly position data.
 type PositionView struct {
-	Symbol        string `json:"symbol"`
-	Side          string `json:"side"`
-	Qty           string `json:"qty"`
-	EntryPrice    string `json:"entry_price"`
-	Leverage      int    `json:"leverage"`
-	Margin        string `json:"margin"`
-	UnrealizedPnL string `json:"unrealized_pnl"`
-	RealizedPnL   string `json:"realized_pnl"`
-	MarkPrice     string `json:"mark_price"`
+	Symbol        string    `json:"symbol"`
+	Side          string    `json:"side"`
+	Qty           string    `json:"qty"`
+	EntryPrice    string    `json:"entry_price"`
+	Leverage      int       `json:"leverage"`
+	Margin        string    `json:"margin"`
+	UnrealizedPnL string    `json:"unrealized_pnl"`
+	RealizedPnL   string    `json:"realized_pnl"`
+	MarkPrice     string    `json:"mark_price"`
+	OpenedAt      time.Time `json:"opened_at,omitempty"`
 }
 
 // Equity returns balance + unrealized PnL. Caller must hold lock or use Snapshot helpers.
@@ -235,6 +239,7 @@ func (a *Account) Snapshot() Snapshot {
 			UnrealizedPnL: p.UnrealizedPnL.StringFixed(8),
 			RealizedPnL:   p.RealizedPnL.StringFixed(8),
 			MarkPrice:     p.MarkPrice.String(),
+			OpenedAt:      p.OpenedAt,
 		})
 	}
 	return snap

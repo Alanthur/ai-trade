@@ -21,6 +21,30 @@ type SystemClock struct{}
 
 func (SystemClock) Now() time.Time { return time.Now() }
 
+// FixedClock is a mutable clock for tests / deterministic paper sims.
+type FixedClock struct {
+	T time.Time
+}
+
+// Now implements Clock.
+func (c *FixedClock) Now() time.Time {
+	if c == nil || c.T.IsZero() {
+		return time.Now()
+	}
+	return c.T
+}
+
+// Advance moves the clock forward by d.
+func (c *FixedClock) Advance(d time.Duration) {
+	if c == nil {
+		return
+	}
+	if c.T.IsZero() {
+		c.T = time.Now()
+	}
+	c.T = c.T.Add(d)
+}
+
 // CryptoAlwaysOpen is a SessionCalendar for 7×24 crypto perps.
 type CryptoAlwaysOpen struct{}
 

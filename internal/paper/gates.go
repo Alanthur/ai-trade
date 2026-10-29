@@ -2,6 +2,7 @@ package paper
 
 import (
 	"fmt"
+	"time"
 
 	"ai-trade/internal/exchange"
 
@@ -23,6 +24,32 @@ func (e *SkipCloseError) Error() string {
 		"paper: skip %s %s: abs realized %s USDT < min %s (unrealized %s); holding",
 		e.Action, e.Symbol, e.AbsPnL.StringFixed(8), e.MinAbs.StringFixed(2), e.Unrealized.StringFixed(8),
 	)
+}
+
+// SkipMinHoldError is returned when a reduce/close is blocked until min_hold_sec elapses.
+// Choice (AT-19): NO closes at all before min_hold — signal/TP/scratch/stop all blocked.
+// Optional hard liquidation is not implemented in Phase-1 paper; document only.
+type SkipMinHoldError struct {
+	Symbol  exchange.Symbol
+	Held    time.Duration
+	MinHold time.Duration
+	Action  string
+}
+
+func (e *SkipMinHoldError) Error() string {
+	return fmt.Sprintf(
+		"paper: skip %s %s: held %s < min_hold %s; holding",
+		e.Action, e.Symbol, e.Held.Truncate(time.Millisecond), e.MinHold,
+	)
+}
+
+// PnLBPS returns pnl / (entry*qty) in basis points. Zero when notional ≤ 0.
+func PnLBPS(entry, qty, pnl decimal.Decimal) decimal.Decimal {
+	notional := entry.Mul(qty).Abs()
+	if !notional.GreaterThan(decimal.Zero) {
+		return decimal.Zero
+	}
+	return pnl.Div(notional).Mul(decimal.NewFromInt(10000))
 }
 
 // MinOpenQty returns the smallest qty such that:

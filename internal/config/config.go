@@ -5,11 +5,12 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.13.1-chart-window-fix"
+const Version = "0.14.0-hold-stop-bps"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -42,8 +43,11 @@ type PaperConfig struct {
 	// SlippageBPS one-way slippage in basis points (e.g. 4)
 	SlippageBPS float64 `yaml:"slippage_bps"`
 	// MinCloseAbsPnLUSDT: skip reduce/close/flip when |realized| < this (default 10; 0 disables).
-	// Pointer so YAML can explicitly set 0.
+	// Pointer so YAML can explicitly set 0. Bypassed by stop_loss_bps / take_profit_bps (see helpers).
 	MinCloseAbsPnLUSDT *float64 `yaml:"min_close_abs_pnl_usdt"`
+	// MinHoldSec: block ALL closes until position held this many seconds (default 60; 0 disables).
+	// No emergency stop before min hold except optional hard liquidation (not implemented in paper).
+	MinHoldSec *int `yaml:"min_hold_sec"`
 	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 10; 0 disables).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
 	// MinOpenTargetPnLUSDT: optional soft size-up within margin so qty*mark*(min_edge_bps/1e4) >= this
@@ -51,9 +55,14 @@ type PaperConfig struct {
 	MinOpenTargetPnLUSDT *float64 `yaml:"min_open_target_pnl_usdt"`
 	// MinEdgeBPS is the assumed edge (bps) for soft size-up and poly_news open-move proxy (default 10).
 	MinEdgeBPS *float64 `yaml:"min_edge_bps"`
-	// StopLossAbsPnLUSDT: allow closing a loser when |realized| >= this even if below min_close (default 8; 0 off).
+	// StopLossBPS: primary stop — unrealized/realized loss vs notional in bps (default 30; 0 off).
+	// Should be ≥ round-trip fee+slip (~16 bps). Can close even when |pnl| < min_close_abs_pnl_usdt.
+	StopLossBPS *float64 `yaml:"stop_loss_bps"`
+	// TakeProfitBPS: primary take-profit in bps of notional (default 50; 0 off).
+	TakeProfitBPS *float64 `yaml:"take_profit_bps"`
+	// StopLossAbsPnLUSDT: deprecated as primary; optional abs USDT stop (default 0 = off). Prefer stop_loss_bps.
 	StopLossAbsPnLUSDT *float64 `yaml:"stop_loss_abs_pnl_usdt"`
-	// TakeProfitAbsPnLUSDT: daemon force-closes when unrealized >= this (default 18; 0 off). Asymmetric vs stop.
+	// TakeProfitAbsPnLUSDT: optional abs USDT TP (default 0 = off). Prefer take_profit_bps.
 	TakeProfitAbsPnLUSDT *float64 `yaml:"take_profit_abs_pnl_usdt"`
 	// PauseFundingAbs: skip new opens when |lastFundingRate| >= this (e.g. 0.0005 = 5 bps/8h). 0 disables.
 	PauseFundingAbs *float64 `yaml:"pause_funding_abs"`
@@ -93,20 +102,48 @@ func (p PaperConfig) EdgeBPS() float64 {
 	return 10
 }
 
-// StopLossFloor returns stop-loss abs PnL in USDT (default 8; 0 disables).
+// MinHoldDuration returns the minimum hold time (default 60s; 0 disables).
+func (p PaperConfig) MinHoldDuration() time.Duration {
+	sec := 60
+	if p.MinHoldSec != nil {
+		sec = *p.MinHoldSec
+	}
+	if sec <= 0 {
+		return 0
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// StopLossBPSFloor returns stop-loss in bps of notional (default 30; 0 disables).
+func (p PaperConfig) StopLossBPSFloor() float64 {
+	if p.StopLossBPS != nil {
+		return *p.StopLossBPS
+	}
+	return 30
+}
+
+// TakeProfitBPSFloor returns take-profit in bps of notional (default 50; 0 disables).
+func (p PaperConfig) TakeProfitBPSFloor() float64 {
+	if p.TakeProfitBPS != nil {
+		return *p.TakeProfitBPS
+	}
+	return 50
+}
+
+// StopLossFloor returns optional abs USDT stop (default 0 = off; prefer StopLossBPSFloor).
 func (p PaperConfig) StopLossFloor() float64 {
 	if p.StopLossAbsPnLUSDT != nil {
 		return *p.StopLossAbsPnLUSDT
 	}
-	return 8
+	return 0
 }
 
-// TakeProfitFloor returns take-profit unrealized PnL in USDT (default 18; 0 disables).
+// TakeProfitFloor returns optional abs USDT take-profit (default 0 = off; prefer TakeProfitBPSFloor).
 func (p PaperConfig) TakeProfitFloor() float64 {
 	if p.TakeProfitAbsPnLUSDT != nil {
 		return *p.TakeProfitAbsPnLUSDT
 	}
-	return 18
+	return 0
 }
 
 // FundingPauseAbs returns |funding| threshold to pause opens (default 0.0005; 0 disables).
@@ -118,6 +155,7 @@ func (p PaperConfig) FundingPauseAbs() float64 {
 }
 
 func float64Ptr(v float64) *float64 { return &v }
+func intPtr(v int) *int             { return &v }
 
 type RiskConfig struct {
 	MaxDrawdownPct  float64 `yaml:"max_drawdown_pct"`
@@ -318,11 +356,14 @@ func Default() Root {
 			TakerFeeRate:         0.0004,
 			SlippageBPS:          4,
 			MinCloseAbsPnLUSDT:   float64Ptr(10),
+			MinHoldSec:           intPtr(60),
 			MinOpenMoveUSDT:      float64Ptr(10),
 			MinOpenTargetPnLUSDT: float64Ptr(0),
 			MinEdgeBPS:           float64Ptr(12),
-			StopLossAbsPnLUSDT:   float64Ptr(8),
-			TakeProfitAbsPnLUSDT: float64Ptr(18),
+			StopLossBPS:          float64Ptr(30),
+			TakeProfitBPS:        float64Ptr(50),
+			StopLossAbsPnLUSDT:   float64Ptr(0),
+			TakeProfitAbsPnLUSDT: float64Ptr(0),
 			PauseFundingAbs:      float64Ptr(0.0005),
 			FundingPollSec:       60,
 		},
@@ -515,6 +556,9 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.MinCloseAbsPnLUSDT != nil {
 		out.Paper.MinCloseAbsPnLUSDT = overlay.Paper.MinCloseAbsPnLUSDT
 	}
+	if overlay.Paper.MinHoldSec != nil {
+		out.Paper.MinHoldSec = overlay.Paper.MinHoldSec
+	}
 	if overlay.Paper.MinOpenMoveUSDT != nil {
 		out.Paper.MinOpenMoveUSDT = overlay.Paper.MinOpenMoveUSDT
 	}
@@ -523,6 +567,12 @@ func mergeRoot(base, overlay Root) Root {
 	}
 	if overlay.Paper.MinEdgeBPS != nil {
 		out.Paper.MinEdgeBPS = overlay.Paper.MinEdgeBPS
+	}
+	if overlay.Paper.StopLossBPS != nil {
+		out.Paper.StopLossBPS = overlay.Paper.StopLossBPS
+	}
+	if overlay.Paper.TakeProfitBPS != nil {
+		out.Paper.TakeProfitBPS = overlay.Paper.TakeProfitBPS
 	}
 	if overlay.Paper.StopLossAbsPnLUSDT != nil {
 		out.Paper.StopLossAbsPnLUSDT = overlay.Paper.StopLossAbsPnLUSDT
@@ -697,6 +747,9 @@ func applyDefaults(cfg *Root) {
 	if cfg.Paper.MinCloseAbsPnLUSDT == nil {
 		cfg.Paper.MinCloseAbsPnLUSDT = float64Ptr(10)
 	}
+	if cfg.Paper.MinHoldSec == nil {
+		cfg.Paper.MinHoldSec = intPtr(60)
+	}
 	if cfg.Paper.MinOpenMoveUSDT == nil {
 		cfg.Paper.MinOpenMoveUSDT = float64Ptr(10)
 	}
@@ -706,11 +759,17 @@ func applyDefaults(cfg *Root) {
 	if cfg.Paper.MinEdgeBPS == nil {
 		cfg.Paper.MinEdgeBPS = float64Ptr(12)
 	}
+	if cfg.Paper.StopLossBPS == nil {
+		cfg.Paper.StopLossBPS = float64Ptr(30)
+	}
+	if cfg.Paper.TakeProfitBPS == nil {
+		cfg.Paper.TakeProfitBPS = float64Ptr(50)
+	}
 	if cfg.Paper.StopLossAbsPnLUSDT == nil {
-		cfg.Paper.StopLossAbsPnLUSDT = float64Ptr(8)
+		cfg.Paper.StopLossAbsPnLUSDT = float64Ptr(0)
 	}
 	if cfg.Paper.TakeProfitAbsPnLUSDT == nil {
-		cfg.Paper.TakeProfitAbsPnLUSDT = float64Ptr(18)
+		cfg.Paper.TakeProfitAbsPnLUSDT = float64Ptr(0)
 	}
 	if cfg.Paper.PauseFundingAbs == nil {
 		cfg.Paper.PauseFundingAbs = float64Ptr(0.0005)

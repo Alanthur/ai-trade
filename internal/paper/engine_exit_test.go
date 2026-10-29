@@ -1,7 +1,9 @@
 package paper
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"ai-trade/internal/exchange"
 
@@ -12,7 +14,7 @@ type fixedMark struct{ px decimal.Decimal }
 
 func (f fixedMark) Mark(exchange.Symbol) (decimal.Decimal, bool) { return f.px, true }
 
-func TestStopLossBypassesMinClose(t *testing.T) {
+func TestStopLossAbsBypassesMinClose(t *testing.T) {
 	mark := decimal.NewFromInt(100)
 	eng := NewEngine(EngineConfig{
 		InitialEquity:        decimal.NewFromInt(500),
@@ -44,6 +46,39 @@ func TestStopLossBypassesMinClose(t *testing.T) {
 	}
 }
 
+func TestStopLossBPSBypassesMinClose(t *testing.T) {
+	// Entry ~100, qty 1 → notional 100. Drop to 96.5 → ~-3.5% = -350 bps >> 30 bps stop,
+	// but |realized| ~3.5 USDT < min_close 10 → abs gate would block without bps bypass.
+	mark := decimal.NewFromInt(100)
+	eng := NewEngine(EngineConfig{
+		InitialEquity:        decimal.NewFromInt(500),
+		Fees:                 FeeConfig{TakerRate: decimal.Zero, SlippageBPS: decimal.Zero},
+		Marks:                fixedMark{px: mark},
+		MinCloseAbsPnLUSDT:   decimal.NewFromInt(10),
+		StopLossBPS:          decimal.NewFromInt(30),
+		MinOpenTargetPnLUSDT: decimal.Zero,
+	})
+	_, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
+		Qty: "1", Leverage: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng.UpdateMark("BTCUSDT", decimal.RequireFromString("96.5"))
+	eng.marks = fixedMark{px: decimal.RequireFromString("96.5")}
+	ack, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideSell, Type: exchange.OrderTypeMarket,
+		Qty: "1", ReduceOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("bps stop should allow close below min_close: %v", err)
+	}
+	if ack.Message != "close" {
+		t.Fatalf("want close, got %s", ack.Message)
+	}
+}
+
 func TestScratchStillBlockedWithoutStop(t *testing.T) {
 	mark := decimal.NewFromInt(100)
 	eng := NewEngine(EngineConfig{
@@ -52,6 +87,7 @@ func TestScratchStillBlockedWithoutStop(t *testing.T) {
 		Marks:                fixedMark{px: mark},
 		MinCloseAbsPnLUSDT:   decimal.NewFromInt(10),
 		StopLossAbsPnLUSDT:   decimal.Zero,
+		StopLossBPS:          decimal.Zero,
 		MinOpenTargetPnLUSDT: decimal.Zero,
 	})
 	_, err := eng.Place(exchange.OrderRequest{
@@ -72,5 +108,74 @@ func TestScratchStillBlockedWithoutStop(t *testing.T) {
 	}
 	if _, ok := err.(*SkipCloseError); !ok {
 		t.Fatalf("want SkipCloseError, got %T %v", err, err)
+	}
+}
+
+func TestMinHoldBlocksAllClosesIncludingStop(t *testing.T) {
+	clock := &exchange.FixedClock{T: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}
+	mark := decimal.NewFromInt(100)
+	eng := NewEngine(EngineConfig{
+		InitialEquity:        decimal.NewFromInt(500),
+		Fees:                 FeeConfig{TakerRate: decimal.Zero, SlippageBPS: decimal.Zero},
+		Marks:                fixedMark{px: mark},
+		Clock:                clock,
+		MinCloseAbsPnLUSDT:   decimal.NewFromInt(10),
+		StopLossBPS:          decimal.NewFromInt(30),
+		MinHold:              60 * time.Second,
+		MinOpenTargetPnLUSDT: decimal.Zero,
+	})
+	_, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket,
+		Qty: "1", Leverage: 5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pos, ok := eng.Account().Position("BTCUSDT")
+	if !ok || pos.OpenedAt.IsZero() {
+		t.Fatal("want OpenedAt set on open")
+	}
+
+	// Deep loss that would trip bps stop — still blocked before min_hold.
+	eng.UpdateMark("BTCUSDT", decimal.NewFromInt(90))
+	eng.marks = fixedMark{px: decimal.NewFromInt(90)}
+	clock.Advance(5 * time.Second) // classic flash-close window from 10-28 autopsy
+	_, err = eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideSell, Type: exchange.OrderTypeMarket,
+		Qty: "1", ReduceOnly: true,
+	})
+	if err == nil {
+		t.Fatal("want SkipMinHoldError within min_hold even for stop")
+	}
+	var hold *SkipMinHoldError
+	if !errors.As(err, &hold) {
+		t.Fatalf("want SkipMinHoldError, got %T %v", err, err)
+	}
+	if _, ok := eng.Account().Position("BTCUSDT"); !ok {
+		t.Fatal("position must remain")
+	}
+
+	// After min_hold, bps stop may close even though |realized| < min_close.
+	clock.Advance(60 * time.Second)
+	ack, err := eng.Place(exchange.OrderRequest{
+		Symbol: "BTCUSDT", Side: exchange.SideSell, Type: exchange.OrderTypeMarket,
+		Qty: "1", ReduceOnly: true,
+	})
+	if err != nil {
+		t.Fatalf("after min_hold stop should close: %v", err)
+	}
+	if ack.Message != "close" {
+		t.Fatalf("want close, got %s", ack.Message)
+	}
+}
+
+func TestPnLBPS(t *testing.T) {
+	got := PnLBPS(decimal.NewFromInt(100), decimal.NewFromInt(1), decimal.NewFromInt(-3))
+	want := decimal.NewFromInt(-300)
+	if !got.Equal(want) {
+		t.Fatalf("got %s want %s", got, want)
+	}
+	if !PnLBPS(decimal.Zero, decimal.NewFromInt(1), decimal.NewFromInt(1)).IsZero() {
+		t.Fatal("zero notional → 0 bps")
 	}
 }

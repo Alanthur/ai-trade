@@ -55,7 +55,11 @@ type Engine struct {
 	maxLev     int
 	strategyID string
 	minClose   decimal.Decimal // skip reduce/close when |realized| < this (0 = off)
-	stopLoss   decimal.Decimal // allow faster loss exits when |realized| >= this even if < minClose (0 = off)
+	stopLoss   decimal.Decimal // legacy abs USDT stop; prefer stopLossBPS (0 = off)
+	stopLossBPS decimal.Decimal // primary stop: |loss|/notional in bps (0 = off)
+	takeProfitBPS decimal.Decimal // TP bps bypass for min_close when profit reaches threshold (0 = off)
+	takeProfitAbs decimal.Decimal // optional abs USDT TP bypass (0 = off)
+	minHold    time.Duration   // block ALL closes until held this long (0 = off)
 	minOpen    decimal.Decimal // optional soft size-up target (0 = off; prefer min_open_move_usdt)
 	minEdgeBPS decimal.Decimal // assumed edge (bps) for soft size-up / poly_news proxy
 	log        *slog.Logger
@@ -76,9 +80,18 @@ type EngineConfig struct {
 	StrategyID string
 	// MinCloseAbsPnLUSDT: skip close/reduce/flip when |realized| < this (0 disables; config default 10).
 	MinCloseAbsPnLUSDT decimal.Decimal
-	// StopLossAbsPnLUSDT: when realized is a loss and |realized| >= this, allow close even if
-	// |realized| < MinCloseAbsPnLUSDT (cut losers faster than the scratch floor). 0 disables.
+	// StopLossAbsPnLUSDT: deprecated primary; optional abs USDT stop bypass of min_close (0 off).
 	StopLossAbsPnLUSDT decimal.Decimal
+	// StopLossBPS: primary stop — allow close when realized loss / notional >= this many bps
+	// even if |realized| < MinCloseAbsPnLUSDT. Should be ≥ round-trip fee+slip (~16). 0 disables.
+	StopLossBPS decimal.Decimal
+	// TakeProfitBPS: allow close when realized profit / notional >= this many bps (bypass min_close). 0 off.
+	TakeProfitBPS decimal.Decimal
+	// TakeProfitAbsPnLUSDT: optional abs USDT TP bypass of min_close (0 off).
+	TakeProfitAbsPnLUSDT decimal.Decimal
+	// MinHold: block ALL reduce/close/flip until position age >= this (kills ≤5s flash closes). 0 disables.
+	// Exception: hard liquidation not implemented in Phase-1 paper.
+	MinHold time.Duration
 	// MinOpenTargetPnLUSDT + MinEdgeBPS: optional soft size-up within available margin (0 disables; default 0).
 	// Primary open filter is paper.min_open_move_usdt in the daemon.
 	MinOpenTargetPnLUSDT decimal.Decimal
@@ -106,20 +119,24 @@ func NewEngine(cfg EngineConfig) *Engine {
 		log = slog.Default()
 	}
 	return &Engine{
-		acct:        NewAccount(cfg.InitialEquity),
-		fees:        cfg.Fees,
-		marks:       cfg.Marks,
-		risk:        cfg.Risk,
-		store:       cfg.Store,
-		clock:       cfg.Clock,
-		maxLev:      cfg.MaxLeverage,
-		strategyID:  cfg.StrategyID,
-		minClose:    cfg.MinCloseAbsPnLUSDT,
-		stopLoss:    cfg.StopLossAbsPnLUSDT,
-		minOpen:     cfg.MinOpenTargetPnLUSDT,
-		minEdgeBPS:  cfg.MinEdgeBPS,
-		log:         log,
-		lastSkipLog: make(map[exchange.Symbol]time.Time),
+		acct:          NewAccount(cfg.InitialEquity),
+		fees:          cfg.Fees,
+		marks:         cfg.Marks,
+		risk:          cfg.Risk,
+		store:         cfg.Store,
+		clock:         cfg.Clock,
+		maxLev:        cfg.MaxLeverage,
+		strategyID:    cfg.StrategyID,
+		minClose:      cfg.MinCloseAbsPnLUSDT,
+		stopLoss:      cfg.StopLossAbsPnLUSDT,
+		stopLossBPS:   cfg.StopLossBPS,
+		takeProfitBPS: cfg.TakeProfitBPS,
+		takeProfitAbs: cfg.TakeProfitAbsPnLUSDT,
+		minHold:       cfg.MinHold,
+		minOpen:       cfg.MinOpenTargetPnLUSDT,
+		minEdgeBPS:    cfg.MinEdgeBPS,
+		log:           log,
+		lastSkipLog:   make(map[exchange.Symbol]time.Time),
 	}
 }
 
@@ -275,6 +292,7 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 		pos.UnrealizedPnL = mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
 		pos.UpdatedAt = e.clock.Now()
 	} else {
+		now := e.clock.Now()
 		pos = &Position{
 			Symbol:        req.Symbol,
 			Side:          side,
@@ -285,7 +303,8 @@ func (e *Engine) openLocked(req exchange.OrderRequest, qty, mark decimal.Decimal
 			UnrealizedPnL: decimal.Zero,
 			RealizedPnL:   decimal.Zero,
 			MarkPrice:     mark,
-			UpdatedAt:     e.clock.Now(),
+			OpenedAt:      now,
+			UpdatedAt:     now,
 		}
 		e.acct.Positions[req.Symbol] = pos
 	}
@@ -322,19 +341,55 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	gross := fillPrice.Sub(pos.EntryPrice).Mul(qty).Mul(dir)
 	realized := gross.Sub(fee)
 
-	// Close gate: hold if |realized| is below the economic floor (avoids fee-eating scratches).
-	// Exception: stop-loss path — allow cutting a loser when |loss| >= stopLoss even if
-	// that is still below minClose (asymmetric exit; keeps minClose for scratch/profit).
-	if e.minClose.GreaterThan(decimal.Zero) && realized.Abs().LessThan(e.minClose) {
-		allowStop := e.stopLoss.GreaterThan(decimal.Zero) &&
-			realized.IsNegative() &&
-			realized.Abs().GreaterThanOrEqual(e.stopLoss)
-		if !allowStop {
-			unreal := mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
-			action := "reduce"
-			if qty.Equal(pos.Qty) {
-				action = "close"
+	action := "reduce"
+	if qty.Equal(pos.Qty) {
+		action = "close"
+	}
+
+	// Min-hold gate FIRST: block ALL closes (signal / TP / scratch / stop) until elapsed.
+	// Hard liquidation is not implemented in Phase-1 paper — no emergency bypass.
+	if e.minHold > 0 {
+		opened := pos.OpenedAt
+		if opened.IsZero() {
+			opened = pos.UpdatedAt
+		}
+		now := e.clock.Now()
+		held := now.Sub(opened)
+		if held < e.minHold {
+			err := &SkipMinHoldError{
+				Symbol:  req.Symbol,
+				Held:    held,
+				MinHold: e.minHold,
+				Action:  action,
 			}
+			e.logSkipMinHold(err)
+			return exchange.OrderAck{}, err
+		}
+	}
+
+	// Close gate: hold if |realized| is below the economic floor (avoids fee-eating scratches).
+	// Bypass: stop_loss_bps (primary) or legacy stop_loss_abs / take_profit_bps|abs —
+	// bps stop MAY close even when |realized| < min_close (documented interaction).
+	if e.minClose.GreaterThan(decimal.Zero) && realized.Abs().LessThan(e.minClose) {
+		pnlBPS := PnLBPS(pos.EntryPrice, qty, realized)
+		allowBypass := false
+		if e.stopLossBPS.GreaterThan(decimal.Zero) && realized.IsNegative() &&
+			pnlBPS.Abs().GreaterThanOrEqual(e.stopLossBPS) {
+			allowBypass = true
+		}
+		if e.stopLoss.GreaterThan(decimal.Zero) && realized.IsNegative() &&
+			realized.Abs().GreaterThanOrEqual(e.stopLoss) {
+			allowBypass = true
+		}
+		if e.takeProfitBPS.GreaterThan(decimal.Zero) && realized.IsPositive() &&
+			pnlBPS.GreaterThanOrEqual(e.takeProfitBPS) {
+			allowBypass = true
+		}
+		if e.takeProfitAbs.GreaterThan(decimal.Zero) && realized.GreaterThanOrEqual(e.takeProfitAbs) {
+			allowBypass = true
+		}
+		if !allowBypass {
+			unreal := mark.Sub(pos.EntryPrice).Mul(pos.Qty).Mul(dir)
 			err := &SkipCloseError{
 				Symbol:     req.Symbol,
 				AbsPnL:     realized.Abs(),
@@ -359,7 +414,6 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	e.acct.Balance = e.acct.Balance.Add(realized)
 	e.acct.RealizedPnL = e.acct.RealizedPnL.Add(realized)
 
-	action := "reduce"
 	if pos.Qty.IsZero() {
 		action = "close"
 		delete(e.acct.Positions, req.Symbol)
@@ -371,6 +425,21 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	e.acct.trackPeakLocked()
 	fill := e.recordFill(req, qty, fillPrice, notional, fee, slipCost, pos.Leverage, true, realized, action)
 	return ackFromFill(fill), nil
+}
+
+func (e *Engine) logSkipMinHold(err *SkipMinHoldError) {
+	now := e.clock.Now()
+	if last, ok := e.lastSkipLog[err.Symbol]; ok && now.Sub(last) < 30*time.Second {
+		return
+	}
+	e.lastSkipLog[err.Symbol] = now
+	e.log.Info("skipped paper close before min hold; holding",
+		"strategy", e.strategyID,
+		"symbol", err.Symbol,
+		"action", err.Action,
+		"held_sec", err.Held.Seconds(),
+		"min_hold_sec", err.MinHold.Seconds(),
+	)
 }
 
 func (e *Engine) logSkipClose(err *SkipCloseError) {

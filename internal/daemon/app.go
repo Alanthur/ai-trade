@@ -84,8 +84,12 @@ type App struct {
 	minOpenMove float64
 	// Assumed edge (bps) used as poly_news move proxy when Signal.MoveKnown is false.
 	minEdgeBPS float64
-	takeProfit float64
-	stopLoss   float64
+	// Exit management (paper): primary bps; optional abs USDT; min hold blocks all before age.
+	takeProfitBPS   float64
+	stopLossBPS     float64
+	takeProfit      float64 // optional abs USDT TP (0 off)
+	stopLoss        float64 // optional abs USDT SL (0 off)
+	minHold         time.Duration
 	fundingPauseAbs float64
 
 	markCount  atomic.Int64
@@ -140,11 +144,21 @@ func New(opts Options) (*App, error) {
 	minOpenTarget := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
 	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
 	minOpenMove := cfg.Paper.OpenMoveFloor()
+	minHold := cfg.Paper.MinHoldDuration()
+	stopLossBPS := decimal.NewFromFloat(cfg.Paper.StopLossBPSFloor())
+	takeProfitBPS := decimal.NewFromFloat(cfg.Paper.TakeProfitBPSFloor())
+	stopLossAbs := decimal.NewFromFloat(cfg.Paper.StopLossFloor())
+	takeProfitAbs := decimal.NewFromFloat(cfg.Paper.TakeProfitFloor())
 	if opts.SmokeAutoTrade {
 		minClose = decimal.Zero
 		minOpenTarget = decimal.Zero
 		minOpenMove = 0
-		log.Info("smoke: economic gates disabled (min_close/min_open_move/min_open_target = 0)")
+		minHold = 0
+		stopLossBPS = decimal.Zero
+		takeProfitBPS = decimal.Zero
+		stopLossAbs = decimal.Zero
+		takeProfitAbs = decimal.Zero
+		log.Info("smoke: economic gates disabled (min_close/min_hold/min_open_move/stop/tp = 0)")
 	}
 
 	books := make([]*book, 0, len(strats))
@@ -155,10 +169,6 @@ func New(opts Options) (*App, error) {
 		store, err := paper.NewJSONStore(bookDir)
 		if err != nil {
 			return nil, fmt.Errorf("paper store %s: %w", id, err)
-		}
-		stopLoss := decimal.NewFromFloat(cfg.Paper.StopLossFloor())
-		if opts.SmokeAutoTrade {
-			stopLoss = decimal.Zero
 		}
 		engine := paper.NewEngine(paper.EngineConfig{
 			InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
@@ -172,7 +182,11 @@ func New(opts Options) (*App, error) {
 			MaxLeverage:          cfg.Paper.MaxLeverage,
 			StrategyID:           id,
 			MinCloseAbsPnLUSDT:   minClose,
-			StopLossAbsPnLUSDT:   stopLoss,
+			StopLossAbsPnLUSDT:   stopLossAbs,
+			StopLossBPS:          stopLossBPS,
+			TakeProfitBPS:        takeProfitBPS,
+			TakeProfitAbsPnLUSDT: takeProfitAbs,
+			MinHold:              minHold,
 			MinOpenTargetPnLUSDT: minOpenTarget,
 			MinEdgeBPS:           minEdge,
 			Log:                  log,
@@ -202,15 +216,21 @@ func New(opts Options) (*App, error) {
 		loc:             loc,
 		minOpenMove:     minOpenMove,
 		minEdgeBPS:      cfg.Paper.EdgeBPS(),
+		takeProfitBPS:   cfg.Paper.TakeProfitBPSFloor(),
+		stopLossBPS:     cfg.Paper.StopLossBPSFloor(),
 		takeProfit:      cfg.Paper.TakeProfitFloor(),
 		stopLoss:        cfg.Paper.StopLossFloor(),
+		minHold:         minHold,
 		fundingPauseAbs: cfg.Paper.FundingPauseAbs(),
 		fundingCli:      binance.NewFundingClient(),
 		funding:         make(map[exchange.Symbol]float64),
 	}
 	if opts.SmokeAutoTrade {
+		app.takeProfitBPS = 0
+		app.stopLossBPS = 0
 		app.takeProfit = 0
 		app.stopLoss = 0
+		app.minHold = 0
 		app.fundingPauseAbs = 0
 	}
 	app.initSignals()
@@ -762,6 +782,15 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 			ClientID:   b.id + "-close",
 		})
 		if err != nil {
+			var hold *paper.SkipMinHoldError
+			if errors.As(err, &hold) {
+				a.log.Info("hold (skip flip before min hold)",
+					"strategy", b.id, "symbol", sym,
+					"held_sec", hold.Held.Seconds(),
+					"min_hold_sec", hold.MinHold.Seconds(),
+					"reason", sig.Reason)
+				return nil
+			}
 			var skip *paper.SkipCloseError
 			if errors.As(err, &skip) {
 				// Hold; do not open the flip while abs realized is below the floor.
@@ -812,27 +841,51 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 	}
 }
 
-// maybeManageExits force-closes when unrealized hits asymmetric TP or stop (paper).
+// maybeManageExits force-closes when unrealized hits TP/stop in bps (primary) or abs USDT (optional).
+// Respects min_hold: no closes (including stop) before min_hold elapses.
 func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
-	tp := a.takeProfit
-	sl := a.stopLoss
-	if tp <= 0 && sl <= 0 {
+	tpBPS := a.takeProfitBPS
+	slBPS := a.stopLossBPS
+	tpAbs := a.takeProfit
+	slAbs := a.stopLoss
+	if tpBPS <= 0 && slBPS <= 0 && tpAbs <= 0 && slAbs <= 0 {
 		return
+	}
+	now := time.Now()
+	if a.opts.Clock != nil {
+		now = a.opts.Clock.Now()
 	}
 	for _, b := range a.books {
 		pos, ok := b.engine.Account().Position(sym)
 		if !ok {
 			continue
 		}
+		if a.minHold > 0 {
+			opened := pos.OpenedAt
+			if opened.IsZero() {
+				opened = pos.UpdatedAt
+			}
+			if now.Sub(opened) < a.minHold {
+				continue
+			}
+		}
 		unreal := pos.UnrealizedPnL
+		pnlBPS := paper.PnLBPS(pos.EntryPrice, pos.Qty, unreal)
 		wantClose := false
 		reason := ""
-		if tp > 0 && unreal.GreaterThanOrEqual(decimal.NewFromFloat(tp)) {
+		switch {
+		case tpBPS > 0 && pnlBPS.GreaterThanOrEqual(decimal.NewFromFloat(tpBPS)):
 			wantClose = true
-			reason = fmt.Sprintf("take_profit unrealized=%s >= %.2f", unreal.StringFixed(4), tp)
-		} else if sl > 0 && unreal.IsNegative() && unreal.Abs().GreaterThanOrEqual(decimal.NewFromFloat(sl)) {
+			reason = fmt.Sprintf("take_profit_bps unrealized_bps=%s >= %.1f", pnlBPS.StringFixed(2), tpBPS)
+		case slBPS > 0 && pnlBPS.LessThanOrEqual(decimal.NewFromFloat(-slBPS)):
 			wantClose = true
-			reason = fmt.Sprintf("stop_loss unrealized=%s abs>=%.2f", unreal.StringFixed(4), sl)
+			reason = fmt.Sprintf("stop_loss_bps unrealized_bps=%s <= -%.1f", pnlBPS.StringFixed(2), slBPS)
+		case tpAbs > 0 && unreal.GreaterThanOrEqual(decimal.NewFromFloat(tpAbs)):
+			wantClose = true
+			reason = fmt.Sprintf("take_profit_abs unrealized=%s >= %.2f", unreal.StringFixed(4), tpAbs)
+		case slAbs > 0 && unreal.IsNegative() && unreal.Abs().GreaterThanOrEqual(decimal.NewFromFloat(slAbs)):
+			wantClose = true
+			reason = fmt.Sprintf("stop_loss_abs unrealized=%s abs>=%.2f", unreal.StringFixed(4), slAbs)
 		}
 		if !wantClose {
 			continue
@@ -850,6 +903,10 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 			ClientID:   b.id + "-exit",
 		})
 		if err != nil {
+			var hold *paper.SkipMinHoldError
+			if errors.As(err, &hold) {
+				continue
+			}
 			var skip *paper.SkipCloseError
 			if errors.As(err, &skip) {
 				continue

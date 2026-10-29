@@ -18,11 +18,19 @@ paper:
   # Conservative Phase-1 assumptions (aligned with plan §5)
   taker_fee_rate: 0.0004   # 0.04%
   slippage_bps: 4          # 4 bps one-way
-  # Economic gates (USDT). Set to 0 to disable. `-smoke` forces open/close floors to 0 temporarily.
+  # Economic gates (USDT / bps / seconds). Set to 0 to disable. `-smoke` forces floors to 0 temporarily.
   min_close_abs_pnl_usdt: 10
-  # Asymmetric exits: stop can cut losers below min_close; take-profit holds for larger winners.
-  stop_loss_abs_pnl_usdt: 8
-  take_profit_abs_pnl_usdt: 18
+  # Kill ≤5s flash closes (10-28 autopsy): no signal/TP/scratch/stop closes before min_hold.
+  # Hard liquidation not implemented in Phase-1 paper — no emergency bypass before min_hold.
+  min_hold_sec: 60
+  # Primary exits in bps of notional (scale-invariant). RT fee+slip ~16 bps → stop ≥ that.
+  # stop_loss_bps MAY close even when |realized| < min_close_abs_pnl_usdt.
+  stop_loss_bps: 30
+  take_profit_bps: 50
+  # Deprecated as primary (was fixed 8 USDT ≈ 4 bps on 20k notional — guaranteed fee death).
+  # Keep 0 unless you explicitly want an abs USDT override alongside bps.
+  stop_loss_abs_pnl_usdt: 0
+  take_profit_abs_pnl_usdt: 0
   min_open_move_usdt: 10
   min_open_target_pnl_usdt: 0
   # Raised edge proxy: arxiv short-horizon MR gross ~1.3bp << taker RT (~8bp+slip).

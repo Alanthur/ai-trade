@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestEnabledStrategiesMulti(t *testing.T) {
@@ -63,8 +64,15 @@ func TestPaperPnLGateDefaults(t *testing.T) {
 			cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenMoveFloor(),
 			cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
 	}
-	if cfg.Paper.StopLossFloor() != 8 || cfg.Paper.TakeProfitFloor() != 18 {
-		t.Fatalf("stop=%v tp=%v", cfg.Paper.StopLossFloor(), cfg.Paper.TakeProfitFloor())
+	if cfg.Paper.MinHoldDuration().Seconds() != 60 {
+		t.Fatalf("min_hold=%v want 60s", cfg.Paper.MinHoldDuration())
+	}
+	if cfg.Paper.StopLossBPSFloor() != 30 || cfg.Paper.TakeProfitBPSFloor() != 50 {
+		t.Fatalf("stop_bps=%v tp_bps=%v", cfg.Paper.StopLossBPSFloor(), cfg.Paper.TakeProfitBPSFloor())
+	}
+	if cfg.Paper.StopLossFloor() != 0 || cfg.Paper.TakeProfitFloor() != 0 {
+		t.Fatalf("abs stop/tp should default off, got stop=%v tp=%v",
+			cfg.Paper.StopLossFloor(), cfg.Paper.TakeProfitFloor())
 	}
 	if cfg.Paper.FundingPauseAbs() != 0.0005 {
 		t.Fatalf("funding pause=%v", cfg.Paper.FundingPauseAbs())
@@ -92,9 +100,13 @@ func TestPaperPnLGatesFromYAML(t *testing.T) {
 	body := `
 paper:
   min_close_abs_pnl_usdt: 0
+  min_hold_sec: 120
   min_open_move_usdt: 15
   min_open_target_pnl_usdt: 25
   min_edge_bps: 8
+  stop_loss_bps: 40
+  take_profit_bps: 80
+  stop_loss_abs_pnl_usdt: 0
 strategies:
   - name: mean_reversion
     qty: "0.001"
@@ -109,6 +121,12 @@ strategies:
 	}
 	if cfg.Paper.CloseAbsPnLFloor() != 0 {
 		t.Fatalf("want close gate 0 (disabled), got %v", cfg.Paper.CloseAbsPnLFloor())
+	}
+	if cfg.Paper.MinHoldDuration() != 120*time.Second {
+		t.Fatalf("min_hold=%v", cfg.Paper.MinHoldDuration())
+	}
+	if cfg.Paper.StopLossBPSFloor() != 40 || cfg.Paper.TakeProfitBPSFloor() != 80 {
+		t.Fatalf("bps stop=%v tp=%v", cfg.Paper.StopLossBPSFloor(), cfg.Paper.TakeProfitBPSFloor())
 	}
 	if cfg.Paper.OpenMoveFloor() != 15 {
 		t.Fatalf("open move=%v", cfg.Paper.OpenMoveFloor())
