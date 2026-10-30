@@ -1,6 +1,7 @@
 package risk
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 
@@ -13,6 +14,24 @@ import (
 type EquityPeakSource interface {
 	Equity() decimal.Decimal
 	Peak() decimal.Decimal
+}
+
+// PoolDrawdownError is returned when the aggregated pool drawdown breaches max.
+type PoolDrawdownError struct {
+	DrawdownPct decimal.Decimal
+	MaxPct      decimal.Decimal
+	Symbol      exchange.Symbol
+}
+
+func (e *PoolDrawdownError) Error() string {
+	return fmt.Sprintf("risk: pool drawdown %s%% >= max %s%% — new opens blocked (symbol=%s)",
+		e.DrawdownPct.StringFixed(2), e.MaxPct.StringFixed(0), e.Symbol)
+}
+
+// IsPoolDrawdown reports whether err is (or wraps) a pool drawdown block.
+func IsPoolDrawdown(err error) bool {
+	var e *PoolDrawdownError
+	return errors.As(err, &e)
 }
 
 // PoolGuard enforces global drawdown + leverage across multiple paper books.
@@ -78,8 +97,11 @@ func (g *PoolGuard) AllowOpen(_equity, _peakEquity decimal.Decimal, leverage int
 	}
 	dd := DrawdownPct(eq, g.poolPeak)
 	if dd.GreaterThanOrEqual(g.cfg.MaxDrawdownPct) {
-		return fmt.Errorf("risk: pool drawdown %s%% >= max %s%% — new opens blocked (symbol=%s)",
-			dd.StringFixed(2), g.cfg.MaxDrawdownPct.StringFixed(0), symbol)
+		return &PoolDrawdownError{
+			DrawdownPct: dd,
+			MaxPct:      g.cfg.MaxDrawdownPct,
+			Symbol:      symbol,
+		}
 	}
 	return nil
 }
@@ -97,6 +119,44 @@ func (g *PoolGuard) PoolPeak() decimal.Decimal {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.poolPeak
+}
+
+// PoolDrawdownPct returns current pool drawdown vs tracked peak (0–100 scale).
+func (g *PoolGuard) PoolDrawdownPct() decimal.Decimal {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	eq, _ := g.sumLocked()
+	if eq.GreaterThan(g.poolPeak) {
+		g.poolPeak = eq
+	}
+	return DrawdownPct(eq, g.poolPeak)
+}
+
+// Breached reports whether pool drawdown is currently >= max.
+func (g *PoolGuard) Breached() bool {
+	return g.PoolDrawdownPct().GreaterThanOrEqual(g.cfg.MaxDrawdownPct)
+}
+
+// RecalibratePeak raises poolPeak to max(current equity sum, sum of book peaks).
+// Call after restoring ledgers from disk so DD state survives process restart.
+func (g *PoolGuard) RecalibratePeak() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	eq, peaks := g.sumLocked()
+	if eq.GreaterThan(g.poolPeak) {
+		g.poolPeak = eq
+	}
+	if peaks.GreaterThan(g.poolPeak) {
+		g.poolPeak = peaks
+	}
+}
+
+// ResetPeak sets the pool peak to the current equity sum (call after paper auto-reset).
+func (g *PoolGuard) ResetPeak() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	eq, _ := g.sumLocked()
+	g.poolPeak = eq
 }
 
 func (g *PoolGuard) sumLocked() (equity, sumPeaks decimal.Decimal) {

@@ -140,7 +140,11 @@ func filterFills(fills []paper.Fill, start, end time.Time) []paper.Fill {
 }
 
 func writeJSON(path string, rep Report) error {
-	data, err := json.MarshalIndent(rep, "", "  ")
+	return writeJSONAny(path, rep)
+}
+
+func writeJSONAny(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return err
 	}

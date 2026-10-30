@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.14.0-hold-stop-bps"
+const Version = "0.15.0-paper-auto-reset"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -68,6 +68,40 @@ type PaperConfig struct {
 	PauseFundingAbs *float64 `yaml:"pause_funding_abs"`
 	// FundingPollSec how often to refresh public premiumIndex (default 60).
 	FundingPollSec int `yaml:"funding_poll_sec"`
+	// AutoResetOnBlock: test-mode soft trip — when pool DD / depleted equity blocks opens,
+	// write a segment review, archive books, and reset to initial_equity_usdt in-process (default true).
+	// When false, preserve hard-block (opens stay rejected until manual intervention).
+	AutoResetOnBlock *bool `yaml:"auto_reset_on_block"`
+	// AutoResetCooldownSec minimum seconds between auto-resets (default 300).
+	AutoResetCooldownSec int `yaml:"auto_reset_cooldown_sec"`
+	// AutoResetConsecutiveRejects: fire after this many consecutive pool-DD (or margin) rejects (default 5).
+	AutoResetConsecutiveRejects int `yaml:"auto_reset_consecutive_rejects"`
+}
+
+// AutoResetEnabled reports whether paper auto-reset is on (default true for continuous paper testing).
+func (p PaperConfig) AutoResetEnabled() bool {
+	if p.AutoResetOnBlock == nil {
+		return true
+	}
+	return *p.AutoResetOnBlock
+}
+
+// AutoResetCooldown returns the cooldown between resets (default 300s).
+func (p PaperConfig) AutoResetCooldown() time.Duration {
+	sec := p.AutoResetCooldownSec
+	if sec <= 0 {
+		sec = 300
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// AutoResetRejectThreshold returns consecutive reject count before reset (default 5; min 1).
+func (p PaperConfig) AutoResetRejectThreshold() int {
+	n := p.AutoResetConsecutiveRejects
+	if n <= 0 {
+		return 5
+	}
+	return n
 }
 
 // CloseAbsPnLFloor returns the close gate in USDT (default 10).
@@ -156,6 +190,7 @@ func (p PaperConfig) FundingPauseAbs() float64 {
 
 func float64Ptr(v float64) *float64 { return &v }
 func intPtr(v int) *int             { return &v }
+func boolPtr(v bool) *bool          { return &v }
 
 type RiskConfig struct {
 	MaxDrawdownPct  float64 `yaml:"max_drawdown_pct"`
@@ -364,8 +399,11 @@ func Default() Root {
 			TakeProfitBPS:        float64Ptr(50),
 			StopLossAbsPnLUSDT:   float64Ptr(0),
 			TakeProfitAbsPnLUSDT: float64Ptr(0),
-			PauseFundingAbs:      float64Ptr(0.0005),
-			FundingPollSec:       60,
+			PauseFundingAbs:             float64Ptr(0.0005),
+			FundingPollSec:              60,
+			AutoResetOnBlock:            boolPtr(true),
+			AutoResetCooldownSec:        300,
+			AutoResetConsecutiveRejects: 5,
 		},
 		Risk: RiskConfig{
 			MaxDrawdownPct:  20,
@@ -586,6 +624,15 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.FundingPollSec != 0 {
 		out.Paper.FundingPollSec = overlay.Paper.FundingPollSec
 	}
+	if overlay.Paper.AutoResetOnBlock != nil {
+		out.Paper.AutoResetOnBlock = overlay.Paper.AutoResetOnBlock
+	}
+	if overlay.Paper.AutoResetCooldownSec != 0 {
+		out.Paper.AutoResetCooldownSec = overlay.Paper.AutoResetCooldownSec
+	}
+	if overlay.Paper.AutoResetConsecutiveRejects != 0 {
+		out.Paper.AutoResetConsecutiveRejects = overlay.Paper.AutoResetConsecutiveRejects
+	}
 	if overlay.Risk.MaxDrawdownPct != 0 {
 		out.Risk.MaxDrawdownPct = overlay.Risk.MaxDrawdownPct
 	}
@@ -776,6 +823,15 @@ func applyDefaults(cfg *Root) {
 	}
 	if cfg.Paper.FundingPollSec <= 0 {
 		cfg.Paper.FundingPollSec = 60
+	}
+	if cfg.Paper.AutoResetOnBlock == nil {
+		cfg.Paper.AutoResetOnBlock = boolPtr(true)
+	}
+	if cfg.Paper.AutoResetCooldownSec <= 0 {
+		cfg.Paper.AutoResetCooldownSec = 300
+	}
+	if cfg.Paper.AutoResetConsecutiveRejects <= 0 {
+		cfg.Paper.AutoResetConsecutiveRejects = 5
 	}
 	if cfg.Risk.MaxDrawdownPct == 0 {
 		cfg.Risk.MaxDrawdownPct = 20

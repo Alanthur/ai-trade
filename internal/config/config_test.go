@@ -94,6 +94,40 @@ func TestDefaultStrategyLeverageIs100(t *testing.T) {
 	}
 }
 
+func TestPaperAutoResetDefaults(t *testing.T) {
+	cfg := Default()
+	if !cfg.Paper.AutoResetEnabled() {
+		t.Fatal("auto_reset default true")
+	}
+	if cfg.Paper.AutoResetCooldown() != 300*time.Second {
+		t.Fatalf("cooldown=%v", cfg.Paper.AutoResetCooldown())
+	}
+	if cfg.Paper.AutoResetRejectThreshold() != 5 {
+		t.Fatalf("rejects=%d", cfg.Paper.AutoResetRejectThreshold())
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+paper:
+  auto_reset_on_block: false
+  auto_reset_cooldown_sec: 60
+  auto_reset_consecutive_rejects: 3
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Paper.AutoResetEnabled() {
+		t.Fatal("want auto_reset false")
+	}
+	if loaded.Paper.AutoResetCooldown() != 60*time.Second || loaded.Paper.AutoResetRejectThreshold() != 3 {
+		t.Fatalf("cooldown=%v rejects=%d", loaded.Paper.AutoResetCooldown(), loaded.Paper.AutoResetRejectThreshold())
+	}
+}
+
 func TestPaperPnLGatesFromYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.yaml")

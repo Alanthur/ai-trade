@@ -1,6 +1,7 @@
 package paper
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
@@ -70,6 +71,104 @@ func NewAccount(initialEquity decimal.Decimal) *Account {
 		Marks:         make(map[exchange.Symbol]decimal.Decimal),
 		UpdatedAt:     now,
 	}
+}
+
+// ResetToInitial clears positions and restores balance/peak to initialEquity (in-process paper reset).
+func (a *Account) ResetToInitial(initialEquity decimal.Decimal) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if initialEquity.LessThanOrEqual(decimal.Zero) {
+		initialEquity = decimal.NewFromInt(500)
+	}
+	now := time.Now()
+	a.InitialEquity = initialEquity
+	a.Balance = initialEquity
+	a.PeakEquity = initialEquity
+	a.RealizedPnL = decimal.Zero
+	a.Positions = make(map[exchange.Symbol]*Position)
+	// Keep marks so sizing still works immediately after reset.
+	if a.Marks == nil {
+		a.Marks = make(map[exchange.Symbol]decimal.Decimal)
+	}
+	a.UpdatedAt = now
+}
+
+// RestoreSnapshot reloads wallet + positions from a persisted latest_equity snapshot.
+func (a *Account) RestoreSnapshot(snap Snapshot) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	bal, err := decimal.NewFromString(snap.Balance)
+	if err != nil {
+		return fmt.Errorf("balance: %w", err)
+	}
+	peak := bal
+	if snap.PeakEquity != "" {
+		if p, err := decimal.NewFromString(snap.PeakEquity); err == nil && p.GreaterThan(decimal.Zero) {
+			peak = p
+		}
+	}
+	initEq := bal
+	if snap.InitialEquity != "" {
+		if ie, err := decimal.NewFromString(snap.InitialEquity); err == nil && ie.GreaterThan(decimal.Zero) {
+			initEq = ie
+		}
+	}
+	realized := decimal.Zero
+	if snap.RealizedPnL != "" {
+		if r, err := decimal.NewFromString(snap.RealizedPnL); err == nil {
+			realized = r
+		}
+	}
+
+	positions := make(map[exchange.Symbol]*Position, len(snap.Positions))
+	for _, pv := range snap.Positions {
+		qty, err := decimal.NewFromString(pv.Qty)
+		if err != nil || !qty.GreaterThan(decimal.Zero) {
+			continue
+		}
+		entry, _ := decimal.NewFromString(pv.EntryPrice)
+		margin, _ := decimal.NewFromString(pv.Margin)
+		unreal, _ := decimal.NewFromString(pv.UnrealizedPnL)
+		rPnL, _ := decimal.NewFromString(pv.RealizedPnL)
+		mark, _ := decimal.NewFromString(pv.MarkPrice)
+		side := PosLong
+		if pv.Side == string(PosShort) || pv.Side == "short" {
+			side = PosShort
+		}
+		positions[exchange.Symbol(pv.Symbol)] = &Position{
+			Symbol:        exchange.Symbol(pv.Symbol),
+			Side:          side,
+			Qty:           qty,
+			EntryPrice:    entry,
+			Leverage:      pv.Leverage,
+			Margin:        margin,
+			UnrealizedPnL: unreal,
+			RealizedPnL:   rPnL,
+			MarkPrice:     mark,
+			OpenedAt:      pv.OpenedAt,
+			UpdatedAt:     snap.UpdatedAt,
+		}
+	}
+	marks := make(map[exchange.Symbol]decimal.Decimal, len(snap.Marks))
+	for sym, ms := range snap.Marks {
+		if m, err := decimal.NewFromString(ms); err == nil {
+			marks[exchange.Symbol(sym)] = m
+		}
+	}
+
+	a.InitialEquity = initEq
+	a.Balance = bal
+	a.PeakEquity = peak
+	a.RealizedPnL = realized
+	a.Positions = positions
+	a.Marks = marks
+	if snap.UpdatedAt.IsZero() {
+		a.UpdatedAt = time.Now()
+	} else {
+		a.UpdatedAt = snap.UpdatedAt
+	}
+	return nil
 }
 
 // Snapshot is a read-only view of account equity state.

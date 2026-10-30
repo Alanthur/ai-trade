@@ -107,6 +107,10 @@ type App struct {
 	// 5m (or configured) OHLC aggregation + optional JSON persist + PNG scheduler.
 	bars       *market.BarAggregator
 	klineStore *market.KlineStore
+
+	// tradeMu serializes opens/closes against paper auto-reset archive/reload.
+	tradeMu   sync.Mutex
+	autoReset autoResetState
 }
 
 // New builds a daemon App (does not start I/O).
@@ -191,6 +195,21 @@ func New(opts Options) (*App, error) {
 			MinEdgeBPS:           minEdge,
 			Log:                  log,
 		})
+		// Restore depleted/live ledger from disk so DD state survives restarts (enables auto-reset).
+		if snap, ok, err := paper.LoadLatestEquity(bookDir); err != nil {
+			log.Warn("paper restore latest_equity", "strategy", id, "err", err)
+		} else if ok {
+			if err := engine.RestoreFromSnapshot(snap); err != nil {
+				log.Warn("paper restore snapshot", "strategy", id, "err", err)
+			} else {
+				log.Info("paper restored ledger",
+					"strategy", id,
+					"equity", snap.Equity,
+					"peak", snap.PeakEquity,
+					"drawdown_pct", snap.DrawdownPct,
+				)
+			}
+		}
 		pool.Add(id, engine.Account())
 		books = append(books, &book{
 			id:     id,
@@ -201,6 +220,7 @@ func New(opts Options) (*App, error) {
 			store:  store,
 		})
 	}
+	pool.RecalibratePeak()
 
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
 
@@ -335,9 +355,15 @@ func (a *App) Run(ctx context.Context) error {
 	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
 		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
 		a.cfg.Daemon.AutoTradeEnabled(), a.cfg.Daemon.ReviewAt, a.cfg.Timezone.DayCut)
-	fmt.Printf("paper_dir=%s reviews=%s quotes=%s equity_per_book=%.0f USDT (global DD=%g%%)\n",
+	fmt.Printf("paper_dir=%s reviews=%s quotes=%s equity_per_book=%.0f USDT (global DD=%g%% auto_reset=%v cooldown=%ds rejects=%d)\n",
 		resolvePath(a.cfg.Daemon.PaperDir), resolvePath(a.cfg.Daemon.ReviewsDir), a.quotes.Path(),
-		a.cfg.Paper.InitialEquityUSDT, a.cfg.Risk.MaxDrawdownPct)
+		a.cfg.Paper.InitialEquityUSDT, a.cfg.Risk.MaxDrawdownPct,
+		a.cfg.Paper.AutoResetEnabled(), int(a.cfg.Paper.AutoResetCooldown().Seconds()),
+		a.cfg.Paper.AutoResetRejectThreshold())
+	if a.cfg.Paper.AutoResetEnabled() {
+		fmt.Printf("paper soft-trip: pool DD blocks opens then auto review→archive→reset to %.0f (hard-block when auto_reset_on_block=false)\n",
+			a.cfg.Paper.InitialEquityUSDT)
+	}
 	if a.signals != nil {
 		fmt.Printf("signals=on dir=%s news=%v poly=%v steering_poll=%ds (paper only; noisy/laggy)\n",
 			resolvePath(a.cfg.Signals.Dir),
@@ -465,6 +491,9 @@ func (a *App) Run(ctx context.Context) error {
 		fmt.Println("smoke OK")
 		return nil
 	}
+
+	// After restore, if pool already at/over max DD, fire review→archive→reset without waiting for N rejects.
+	a.maybeAutoResetOnStartup()
 
 	select {
 	case <-ctx.Done():
@@ -634,6 +663,9 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		sig = sized
 		if err := a.executeSignal(ctx, b, sig); err != nil {
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
+			a.noteOpenBlock(err)
+		} else if !sig.ReduceOnly {
+			a.clearOpenBlockStreak()
 		}
 	}
 }
@@ -781,6 +813,9 @@ func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
 }
 
 func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) error {
+	a.tradeMu.Lock()
+	defer a.tradeMu.Unlock()
+
 	sym := sig.Symbol
 	wantLong := sig.Side == exchange.SideBuy
 	pos, hasPos := b.engine.Account().Position(sym)
@@ -917,6 +952,7 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		if pos.Side != paper.PosLong {
 			closeSide = exchange.SideBuy
 		}
+		a.tradeMu.Lock()
 		ack, err := b.router.Place(ctx, exchange.OrderRequest{
 			Symbol:     sym,
 			Side:       closeSide,
@@ -925,6 +961,7 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 			ReduceOnly: true,
 			ClientID:   b.id + "-exit",
 		})
+		a.tradeMu.Unlock()
 		if err != nil {
 			var hold *paper.SkipMinHoldError
 			if errors.As(err, &hold) {

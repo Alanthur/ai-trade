@@ -38,9 +38,16 @@ paper:
   # Pause counter-funding opens when |lastFundingRate| >= 5 bps (public REST, no key).
   pause_funding_abs: 0.0005
   funding_poll_sec: 60
+  # Test-mode soft trip: when pool DD / depleted equity keeps blocking opens, write a
+  # segment review under data/reviews/, archive books, then in-process reset to initial equity.
+  # Order is hard: review MUST succeed before archive+reset. false = old hard-block (no auto-reset).
+  auto_reset_on_block: true
+  auto_reset_cooldown_sec: 300
+  auto_reset_consecutive_rejects: 5
 
 risk:
-  # Hard stop: relative peak drawdown across ALL paper books; block new opens when breached
+  # Soft trip when paper.auto_reset_on_block=true (reject open → count → review → reset).
+  # Hard freeze when auto_reset_on_block=false (opens stay blocked until manual reset).
   max_drawdown_pct: 20
   warn_drawdown_pct: 12
 

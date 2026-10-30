@@ -143,6 +143,25 @@ func NewEngine(cfg EngineConfig) *Engine {
 // Account returns the underlying ledger (for snapshots / risk).
 func (e *Engine) Account() *Account { return e.acct }
 
+// ResetToInitial clears open positions and restores the book to initialEquity (hot paper reset).
+func (e *Engine) ResetToInitial(initialEquity decimal.Decimal) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.acct.ResetToInitial(initialEquity)
+	e.lastSkipLog = make(map[exchange.Symbol]time.Time)
+}
+
+// RestoreFromSnapshot reloads ledger state from latest_equity.json (startup continuity).
+func (e *Engine) RestoreFromSnapshot(snap Snapshot) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := e.acct.RestoreSnapshot(snap); err != nil {
+		return err
+	}
+	e.lastSkipLog = make(map[exchange.Symbol]time.Time)
+	return nil
+}
+
 // Fees returns the fee config.
 func (e *Engine) Fees() FeeConfig { return e.fees }
 

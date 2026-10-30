@@ -57,42 +57,42 @@ type StrategyPnL struct {
 
 // DailyMetrics is the Phase-1 end-of-day aggregate.
 type DailyMetrics struct {
-	Date            string              `json:"date"` // YYYY-MM-DD in day-cut TZ
-	Timezone        string              `json:"timezone"`
-	DayStart        time.Time           `json:"day_start"`
-	DayEnd          time.Time           `json:"day_end"`
-	FillCount       int                 `json:"fill_count"`
-	OpenFillCount   int                 `json:"open_fill_count"`   // open + increase
-	ClosedTradeCount int                `json:"closed_trade_count"` // reduce + close
-	WinCount        int                 `json:"win_count"`
-	LossCount       int                 `json:"loss_count"`
-	BreakevenCount  int                 `json:"breakeven_count"`
-	WinRate         string              `json:"win_rate"` // e.g. "0.5000" or "n/a"
-	WinRateNote     string              `json:"win_rate_note"`
-	RealizedPnL     string              `json:"realized_pnl"`
-	TotalFees       string              `json:"total_fees"`
-	TotalSlippage   string              `json:"total_slippage"`
-	MaxDrawdownPct  string              `json:"max_drawdown_pct_intraday"`
-	StartEquity     string              `json:"start_equity,omitempty"`
-	EndEquity       string              `json:"end_equity,omitempty"`
-	EndBalance      string              `json:"end_balance,omitempty"`
-	EndUnrealized   string              `json:"end_unrealized_pnl,omitempty"`
-	PeakEquityDay   string              `json:"peak_equity_day,omitempty"`
-	BySymbol        []SymbolPnL          `json:"by_symbol"`
-	ByStrategy      []StrategyPnL        `json:"by_strategy,omitempty"`
-	OpenPositions   []paper.PositionView `json:"open_positions"`
-	EquityPoints    int                  `json:"equity_snapshot_count"`
-	AccuracyClaim   string               `json:"accuracy_claim"` // always an honest disclaimer
+	Date             string               `json:"date"` // YYYY-MM-DD in day-cut TZ
+	Timezone         string               `json:"timezone"`
+	DayStart         time.Time            `json:"day_start"`
+	DayEnd           time.Time            `json:"day_end"`
+	FillCount        int                  `json:"fill_count"`
+	OpenFillCount    int                  `json:"open_fill_count"`    // open + increase
+	ClosedTradeCount int                  `json:"closed_trade_count"` // reduce + close
+	WinCount         int                  `json:"win_count"`
+	LossCount        int                  `json:"loss_count"`
+	BreakevenCount   int                  `json:"breakeven_count"`
+	WinRate          string               `json:"win_rate"` // e.g. "0.5000" or "n/a"
+	WinRateNote      string               `json:"win_rate_note"`
+	RealizedPnL      string               `json:"realized_pnl"`
+	TotalFees        string               `json:"total_fees"`
+	TotalSlippage    string               `json:"total_slippage"`
+	MaxDrawdownPct   string               `json:"max_drawdown_pct_intraday"`
+	StartEquity      string               `json:"start_equity,omitempty"`
+	EndEquity        string               `json:"end_equity,omitempty"`
+	EndBalance       string               `json:"end_balance,omitempty"`
+	EndUnrealized    string               `json:"end_unrealized_pnl,omitempty"`
+	PeakEquityDay    string               `json:"peak_equity_day,omitempty"`
+	BySymbol         []SymbolPnL          `json:"by_symbol"`
+	ByStrategy       []StrategyPnL        `json:"by_strategy,omitempty"`
+	OpenPositions    []paper.PositionView `json:"open_positions"`
+	EquityPoints     int                  `json:"equity_snapshot_count"`
+	AccuracyClaim    string               `json:"accuracy_claim"` // always an honest disclaimer
 }
 
 // Input is the raw ledger data for one computation.
 type Input struct {
-	Fills   []paper.Fill
-	Equity  []paper.EquityRecord
-	Latest  *paper.Snapshot // optional fallback for open positions / end equity
-	Date    time.Time       // any instant on the desired calendar day
-	Loc     *time.Location
-	DayCut  string // for labeling, e.g. "local"
+	Fills  []paper.Fill
+	Equity []paper.EquityRecord
+	Latest *paper.Snapshot // optional fallback for open positions / end equity
+	Date   time.Time       // any instant on the desired calendar day
+	Loc    *time.Location
+	DayCut string // for labeling, e.g. "local"
 }
 
 // Compute builds DailyMetrics for the calendar day of in.Date in in.Loc.
@@ -102,6 +102,63 @@ func Compute(in Input) DailyMetrics {
 		loc = time.Local
 	}
 	start, end := DayWindow(in.Date, loc)
+	return computeWindow(in, start, end, FormatDate(in.Date, loc))
+}
+
+// ComputeSegment builds metrics over ALL provided fills/equity (since last paper reset),
+// not a single calendar day. Used by paper auto-reset pre-reviews.
+func ComputeSegment(in Input) DailyMetrics {
+	loc := in.Loc
+	if loc == nil {
+		loc = time.Local
+	}
+	start, end := segmentWindow(in, loc)
+	label := FormatDate(end.Add(-time.Nanosecond), loc)
+	if !start.IsZero() {
+		label = FormatDate(start, loc) + "_" + FormatDate(end.Add(-time.Nanosecond), loc)
+	}
+	return computeWindow(in, start, end, label)
+}
+
+func segmentWindow(in Input, loc *time.Location) (start, end time.Time) {
+	end = time.Now().In(loc).Add(time.Second)
+	var minT time.Time
+	for _, f := range in.Fills {
+		t := f.Time.In(loc)
+		if minT.IsZero() || t.Before(minT) {
+			minT = t
+		}
+		if t.After(end) {
+			end = t.Add(time.Second)
+		}
+	}
+	for _, e := range in.Equity {
+		t := e.RecordedAt
+		if t.IsZero() {
+			t = e.UpdatedAt
+		}
+		if t.IsZero() {
+			continue
+		}
+		t = t.In(loc)
+		if minT.IsZero() || t.Before(minT) {
+			minT = t
+		}
+		if t.After(end) {
+			end = t.Add(time.Second)
+		}
+	}
+	if minT.IsZero() {
+		return DayWindow(in.Date, loc)
+	}
+	return minT, end
+}
+
+func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetrics {
+	loc := in.Loc
+	if loc == nil {
+		loc = time.Local
+	}
 	tzName := in.DayCut
 	if tzName == "" {
 		tzName = DayCutLocal
@@ -111,7 +168,7 @@ func Compute(in Input) DailyMetrics {
 	}
 
 	m := DailyMetrics{
-		Date:          FormatDate(in.Date, loc),
+		Date:          dateLabel,
 		Timezone:      tzName,
 		DayStart:      start,
 		DayEnd:        end,
@@ -246,7 +303,7 @@ func Compute(in Input) DailyMetrics {
 		})
 	}
 
-	// Equity curve for the day → intraday max drawdown + start/end.
+	// Equity curve for the window → max drawdown + start/end.
 	var dayEq []paper.EquityRecord
 	for _, e := range in.Equity {
 		t := e.RecordedAt

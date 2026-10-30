@@ -131,6 +131,9 @@ func LoadAllFills(paperRoot string) ([]Fill, error) {
 		if !e.IsDir() {
 			continue
 		}
+		if e.Name() == ArchiveName {
+			continue
+		}
 		sub := filepath.Join(paperRoot, e.Name())
 		fills, err := LoadFills(DefaultFillsPath(sub))
 		if err != nil {
@@ -164,6 +167,9 @@ func LoadAllEquityRecords(paperRoot string) ([]EquityRecord, error) {
 	}
 	for _, e := range entries {
 		if !e.IsDir() {
+			continue
+		}
+		if e.Name() == ArchiveName {
 			continue
 		}
 		eq, err := LoadEquityRecords(DefaultEquityPath(filepath.Join(paperRoot, e.Name())))
