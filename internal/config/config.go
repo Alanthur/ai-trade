@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.18.0-regime-gating"
+const Version = "0.19.0-regime-hysteresis"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -37,15 +37,16 @@ type Root struct {
 // RegimeGatingConfig is the central market-regime engine (default refresh 60s).
 // Price structure (EMA sep / ATR / BB width on marks or 5m closes) is blended with
 // Polymarket+news steering bias; weights are documented here and in default.yaml.
+// Commit uses dead-zone keep-prev + confirm_refreshes + Schmitt score_enter/exit.
 type RegimeGatingConfig struct {
 	// Enabled: nil/true = gate opens by allowlist; false = legacy per-strategy dual-MA only.
 	Enabled *bool `yaml:"enabled"`
-	// RefreshSec recomputes regime every N seconds (default 60). Flips update allow/deny immediately.
+	// RefreshSec recomputes raw candidate every N seconds (default 60). Allowlist updates on commit only.
 	RefreshSec int `yaml:"refresh_sec"`
 	// FlattenOnFlip: true = reduce-only close mismatched books on flip; false (default) = block new opens only.
 	FlattenOnFlip bool `yaml:"flatten_on_flip"`
 
-	// PriceWeight vs PolyNewsWeight: blend of structure vs foresight (default 0.70 / 0.30).
+	// PriceWeight vs PolyNewsWeight: blend of structure vs foresight (default 0.80 / 0.20).
 	PriceWeight    float64 `yaml:"price_weight"`
 	PolyNewsWeight float64 `yaml:"poly_news_weight"`
 
@@ -57,6 +58,12 @@ type RegimeGatingConfig struct {
 	ATRTrendMin float64 `yaml:"atr_trend_min"`
 	BBPeriod    int     `yaml:"bb_period"`
 	BBWidthChop float64 `yaml:"bb_width_chop"`
+
+	// ConfirmRefreshes: consecutive matching candidates before commit (default 3).
+	ConfirmRefreshes int `yaml:"confirm_refreshes"`
+	// ScoreEnter / ScoreExit: Schmitt thresholds on blended score (enter trend |s|>=H, exit |s|<=L).
+	ScoreEnter float64 `yaml:"score_enter"`
+	ScoreExit  float64 `yaml:"score_exit"`
 
 	// Allow maps regime → strategy ids allowed to open. Empty list = deny all for that regime.
 	Allow map[string][]string `yaml:"allow"`
@@ -625,19 +632,22 @@ func defaultRegime() RegimeGatingConfig {
 	}
 	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce"}
 	return RegimeGatingConfig{
-		Enabled:        &on,
-		RefreshSec:     60,
-		FlattenOnFlip:  false,
-		PriceWeight:    0.70,
-		PolyNewsWeight: 0.30,
-		FastWindow:     20,
-		SlowWindow:     60,
-		TrendSepBPS:    12,
-		ChopSepBPS:     3,
-		ATRWindow:      20,
-		ATRTrendMin:    0.0005,
-		BBPeriod:       20,
-		BBWidthChop:    0.008,
+		Enabled:          &on,
+		RefreshSec:       60,
+		FlattenOnFlip:    false,
+		PriceWeight:      0.80,
+		PolyNewsWeight:   0.20,
+		FastWindow:       20,
+		SlowWindow:       60,
+		TrendSepBPS:      14,
+		ChopSepBPS:       3,
+		ATRWindow:        20,
+		ATRTrendMin:      0.0005,
+		BBPeriod:         20,
+		BBWidthChop:      0.008,
+		ConfirmRefreshes: 3,
+		ScoreEnter:       0.45,
+		ScoreExit:        0.25,
 		Allow: map[string][]string{
 			"trend_up":   append([]string(nil), trendPack...),
 			"trend_down": append([]string(nil), trendPack...),
@@ -922,6 +932,15 @@ func mergeRegime(base, overlay RegimeGatingConfig) RegimeGatingConfig {
 	if overlay.BBWidthChop != 0 {
 		out.BBWidthChop = overlay.BBWidthChop
 	}
+	if overlay.ConfirmRefreshes != 0 {
+		out.ConfirmRefreshes = overlay.ConfirmRefreshes
+	}
+	if overlay.ScoreEnter != 0 {
+		out.ScoreEnter = overlay.ScoreEnter
+	}
+	if overlay.ScoreExit != 0 {
+		out.ScoreExit = overlay.ScoreExit
+	}
 	if overlay.Allow != nil {
 		out.Allow = overlay.Allow
 	}
@@ -1201,6 +1220,18 @@ func applyRegimeDefaults(r *RegimeGatingConfig) {
 	}
 	if r.BBWidthChop <= 0 {
 		r.BBWidthChop = def.BBWidthChop
+	}
+	if r.ConfirmRefreshes <= 0 {
+		r.ConfirmRefreshes = def.ConfirmRefreshes
+	}
+	if r.ScoreEnter <= 0 {
+		r.ScoreEnter = def.ScoreEnter
+	}
+	if r.ScoreExit <= 0 {
+		r.ScoreExit = def.ScoreExit
+	}
+	if r.ScoreExit >= r.ScoreEnter {
+		r.ScoreExit = r.ScoreEnter * 0.55
 	}
 	if r.Allow == nil {
 		r.Allow = def.Allow

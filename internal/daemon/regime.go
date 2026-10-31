@@ -15,20 +15,23 @@ import (
 
 func engineConfigFrom(cfg config.RegimeGatingConfig) strategy.EngineConfig {
 	return strategy.EngineConfig{
-		Enabled:        cfg.RegimeEnabled(),
-		RefreshSec:     cfg.RefreshSec,
-		FlattenOnFlip:  cfg.FlattenOnFlip,
-		PriceWeight:    cfg.PriceWeight,
-		PolyNewsWeight: cfg.PolyNewsWeight,
-		FastWindow:     cfg.FastWindow,
-		SlowWindow:     cfg.SlowWindow,
-		TrendSepBPS:    cfg.TrendSepBPS,
-		ChopSepBPS:     cfg.ChopSepBPS,
-		ATRWindow:      cfg.ATRWindow,
-		ATRTrendMin:    cfg.ATRTrendMin,
-		BBPeriod:       cfg.BBPeriod,
-		BBWidthChop:    cfg.BBWidthChop,
-		Allow:          cfg.Allow,
+		Enabled:          cfg.RegimeEnabled(),
+		RefreshSec:       cfg.RefreshSec,
+		FlattenOnFlip:    cfg.FlattenOnFlip,
+		PriceWeight:      cfg.PriceWeight,
+		PolyNewsWeight:   cfg.PolyNewsWeight,
+		FastWindow:       cfg.FastWindow,
+		SlowWindow:       cfg.SlowWindow,
+		TrendSepBPS:      cfg.TrendSepBPS,
+		ChopSepBPS:       cfg.ChopSepBPS,
+		ATRWindow:        cfg.ATRWindow,
+		ATRTrendMin:      cfg.ATRTrendMin,
+		BBPeriod:         cfg.BBPeriod,
+		BBWidthChop:      cfg.BBWidthChop,
+		ConfirmRefreshes: cfg.ConfirmRefreshes,
+		ScoreEnter:       cfg.ScoreEnter,
+		ScoreExit:        cfg.ScoreExit,
+		Allow:            cfg.Allow,
 	}
 }
 
@@ -57,7 +60,7 @@ func (a *App) initRegime() {
 }
 
 // regimeLoop recomputes market regime every refresh_sec (default 60s).
-// On flip, allow/deny is updated immediately inside Refresh — subsequent opens see the new list.
+// Allow/deny updates only on confirmed commit inside Refresh — subsequent opens see the new list.
 func (a *App) regimeLoop(ctx context.Context) {
 	if a.regime == nil || !a.regime.Enabled() {
 		return
@@ -82,8 +85,12 @@ func (a *App) refreshRegime(ctx context.Context, bootstrap bool) {
 	}
 	snap := a.regime.Refresh(time.Now())
 	allowed := strategy.FormatAllowed(snap.Allowed)
+	confirm := fmt.Sprintf("%d/%d", snap.ConfirmCount, snap.ConfirmNeed)
 	a.log.Info("regime refresh",
 		"regime", snap.Regime.String(),
+		"raw", snap.RawRegime.String(),
+		"pending", snap.Pending.String(),
+		"confirm", confirm,
 		"prev", snap.Prev.String(),
 		"flipped", snap.Flipped,
 		"score", fmt.Sprintf("%.3f", snap.Score),
@@ -98,12 +105,21 @@ func (a *App) refreshRegime(ctx context.Context, bootstrap bool) {
 		a.log.Info("regime flip",
 			"from", snap.Prev.String(),
 			"to", snap.Regime.String(),
+			"raw", snap.RawRegime.String(),
+			"confirm", confirm,
 			"allowed", allowed,
 			"active_strategies", allowed,
 		)
 		if a.regime.FlattenOnFlip() {
 			a.flattenMismatchedOnRegimeFlip(ctx, snap.Regime)
 		}
+	} else if snap.RawRegime != snap.Regime {
+		a.log.Info("regime flicker ignored",
+			"committed", snap.Regime.String(),
+			"raw", snap.RawRegime.String(),
+			"pending", snap.Pending.String(),
+			"confirm", confirm,
+		)
 	}
 }
 

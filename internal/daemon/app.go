@@ -449,8 +449,9 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.USEquity.LookbackMin, a.cfg.USEquity.ReturnBPS, a.cfg.USEquity.PollSec)
 	}
 	if a.regime != nil && a.regime.Enabled() {
-		fmt.Printf("regime=on refresh=%ds flatten_on_flip=%v weights price=%.2f poly_news=%.2f (allowlists gate opens; mismatch logged)\n",
-			a.cfg.Regime.RefreshSec, a.cfg.Regime.FlattenOnFlip,
+		fmt.Printf("regime=on refresh=%ds confirm=%d score_enter=%.2f score_exit=%.2f flatten_on_flip=%v weights price=%.2f poly_news=%.2f (commit gates opens; flicker logged)\n",
+			a.cfg.Regime.RefreshSec, a.cfg.Regime.ConfirmRefreshes,
+			a.cfg.Regime.ScoreEnter, a.cfg.Regime.ScoreExit, a.cfg.Regime.FlattenOnFlip,
 			a.cfg.Regime.PriceWeight, a.cfg.Regime.PolyNewsWeight)
 	}
 
