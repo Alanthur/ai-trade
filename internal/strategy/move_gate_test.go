@@ -143,6 +143,7 @@ func TestRangeBreakoutMoveIsDistanceTimesQty(t *testing.T) {
 func TestMACrossoverSetsMoveFrac(t *testing.T) {
 	s := NewMACrossover(MACrossoverConfig{
 		Qty: "0.001", Leverage: 5, FastPeriod: 2, SlowPeriod: 4,
+		DisableRegimeGate: true,
 	})
 	// Seed so prevRel is short, then push a golden cross.
 	s.SeedCloses("BTCUSDT", []float64{100, 99, 98, 97})

@@ -10,10 +10,11 @@ import (
 
 func TestMACrossoverGoldenCross(t *testing.T) {
 	s := NewMACrossover(MACrossoverConfig{
-		Qty:        "0.001",
-		Leverage:   5,
-		FastPeriod: 3,
-		SlowPeriod: 5,
+		Qty:               "0.001",
+		Leverage:          5,
+		FastPeriod:        3,
+		SlowPeriod:        5,
+		DisableRegimeGate: true,
 	})
 	// Declining then rising so fast crosses above slow.
 	s.SeedCloses("BTCUSDT", []float64{10, 9, 8, 7, 6})
@@ -42,10 +43,11 @@ func TestMACrossoverGoldenCross(t *testing.T) {
 
 func TestMACrossoverDeathCross(t *testing.T) {
 	s := NewMACrossover(MACrossoverConfig{
-		Qty:        "0.001",
-		Leverage:   5,
-		FastPeriod: 3,
-		SlowPeriod: 5,
+		Qty:               "0.001",
+		Leverage:          5,
+		FastPeriod:        3,
+		SlowPeriod:        5,
+		DisableRegimeGate: true,
 	})
 	s.SeedCloses("BTCUSDT", []float64{6, 7, 8, 9, 10})
 

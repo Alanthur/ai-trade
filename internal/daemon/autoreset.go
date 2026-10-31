@@ -216,6 +216,7 @@ func (a *App) tryAutoReset(reason string) {
 		_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
 		_ = b.store.AppendEquity(b.engine.Account().Snapshot())
 	}
+	a.clearDayPnL()
 	if a.pool != nil {
 		a.pool.ResetPeak()
 	}

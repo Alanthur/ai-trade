@@ -135,3 +135,44 @@ func TestPlanOpenClampsLeverageToMax(t *testing.T) {
 		t.Fatalf("lev=%d want 100", plan.Leverage)
 	}
 }
+
+func TestPlanOpenForMinMoveRespectsMaxNotional(t *testing.T) {
+	// Without notional cap, 12bps×10U needs ~0.083 BTC (~8330 notional) on 500×100.
+	// With max_notional=6000, max qty=0.06 → move≈7.2 < 10 → skip (fee-aware).
+	fees := DefaultFees()
+	mark := decimal.NewFromInt(100000)
+	frac := decimal.RequireFromString("0.0012")
+	plan := PlanOpenForMinMove(
+		decimal.RequireFromString("0.001"),
+		mark,
+		decimal.NewFromInt(500),
+		decimal.NewFromInt(10),
+		frac,
+		fees, 100, 100,
+		decimal.NewFromInt(6000),
+	)
+	if !plan.Skip {
+		t.Fatalf("expected skip under 6k notional cap, qty=%s move=%s", plan.QtyCapped, plan.MoveAtQty)
+	}
+	maxNotional := plan.MaxQty.Mul(mark)
+	if maxNotional.GreaterThan(decimal.NewFromInt(6000).Add(decimal.NewFromFloat(0.01))) {
+		t.Fatalf("max_qty notional=%s want <=6000", maxNotional)
+	}
+
+	// Stronger frac (25bps) fits 10U inside 6k: qty_needed=10/(0.0025*100000)=0.04 → notional 4000.
+	ok := PlanOpenForMinMove(
+		decimal.RequireFromString("0.001"),
+		mark,
+		decimal.NewFromInt(500),
+		decimal.NewFromInt(10),
+		decimal.RequireFromString("0.0025"),
+		fees, 100, 100,
+		decimal.NewFromInt(6000),
+	)
+	if ok.Skip {
+		t.Fatalf("25bps should open under 6k cap: %s", ok.Reason)
+	}
+	if ok.QtyCapped.Mul(mark).GreaterThan(decimal.NewFromInt(6000)) {
+		t.Fatalf("qty notional=%s > 6000", ok.QtyCapped.Mul(mark))
+	}
+}

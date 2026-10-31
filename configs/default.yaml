@@ -1,6 +1,6 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.12 quant-strategy-pack: RSI/Boll/EMA/MACD/Donchian/SuperTrend (signal logic only; no BBGO vendor).
+# v0.16 fee-bleed-cut: raise hold/edge, cap notional, disable rsi_reversion, day-loss pause.
 # Honesty: no algorithm ensures profit — aim for better net expectancy / less fee bleed under 20% DD.
 
 market:
@@ -20,21 +20,25 @@ paper:
   slippage_bps: 4          # 4 bps one-way
   # Economic gates (USDT / bps / seconds). Set to 0 to disable. `-smoke` forces floors to 0 temporarily.
   min_close_abs_pnl_usdt: 10
-  # Kill ≤5s flash closes (10-28 autopsy): no signal/TP/scratch/stop closes before min_hold.
-  # Hard liquidation not implemented in Phase-1 paper — no emergency bypass before min_hold.
-  min_hold_sec: 60
+  # Kill flash closes + fee churn: hold at least 2m before any close (TP/stop/signal).
+  min_hold_sec: 120
   # Primary exits in bps of notional (scale-invariant). RT fee+slip ~16 bps → stop ≥ that.
-  # stop_loss_bps MAY close even when |realized| < min_close_abs_pnl_usdt.
-  stop_loss_bps: 30
-  take_profit_bps: 50
+  # Asymmetric: wider TP than stop so winners can pay for fewer losers after costs.
+  stop_loss_bps: 40
+  take_profit_bps: 80
   # Deprecated as primary (was fixed 8 USDT ≈ 4 bps on 20k notional — guaranteed fee death).
   # Keep 0 unless you explicitly want an abs USDT override alongside bps.
   stop_loss_abs_pnl_usdt: 0
   take_profit_abs_pnl_usdt: 0
-  min_open_move_usdt: 10
+  min_open_move_usdt: 12
   min_open_target_pnl_usdt: 0
-  # Raised edge proxy: arxiv short-horizon MR gross ~1.3bp << taker RT (~8bp+slip).
-  min_edge_bps: 12
+  # Edge proxy must clear taker RT (~8bp fee + ~8bp slip). Was 12 — too close to cost floor.
+  min_edge_bps: 18
+  # Cap mark*qty so 100x size-up cannot fill full margin (~50k notional → ~40U RT fees).
+  # 6000 notional → RT fee ≈ 4.8U; skip if move floor unmet inside this cap.
+  max_notional_usdt: 6000
+  # Per-strategy calendar-day realized floor: pause new opens until next local day / auto-reset.
+  max_daily_loss_usdt: 80
   # Pause counter-funding opens when |lastFundingRate| >= 5 bps (public REST, no key).
   pause_funding_abs: 0.0005
   funding_poll_sec: 60
@@ -63,8 +67,8 @@ daemon:
   persist_quotes_every_sec: 2
 
 # Multi-strategy concurrent paper books.
-# Default = prior pack + sensible quant subset (rsi/ema/macd/donchian).
-# To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend below.
+# Default = prior pack + sensible quant subset (rsi disabled; ema/macd/donchian gated).
+# To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend and set rsi enabled.
 strategies:
   - name: ma_crossover
     qty: "0.001"
@@ -75,44 +79,46 @@ strategies:
     qty: "0.001"
     leverage: 100
     tick_window: 28
-    momentum_bps: 16
-    cooldown_sec: 90
-    loss_cooldown_sec: 150
+    momentum_bps: 20
+    cooldown_sec: 150
+    loss_cooldown_sec: 300
   - name: mean_reversion
     qty: "0.001"
     leverage: 100
     mark_window: 45
-    reversion_bps: 25
-    cooldown_sec: 120
-    loss_cooldown_sec: 240
+    reversion_bps: 30
+    cooldown_sec: 180
+    loss_cooldown_sec: 360
   - name: range_breakout
     qty: "0.001"
     leverage: 100
     range_bars: 20
-    breakout_bps: 10
-    cooldown_sec: 120
-    loss_cooldown_sec: 180
+    breakout_bps: 14
+    cooldown_sec: 180
+    loss_cooldown_sec: 300
   - name: poly_news
     qty: "0.001"
     leverage: 100
-  # --- quant pack (enabled subset) ---
+  # --- quant pack ---
+  # 10-31 worst bleeder (−251 PnL / 195 fees). Keep entry; flip enabled: true to retest.
   - name: rsi_reversion
+    enabled: false
     qty: "0.001"
     leverage: 100
     rsi_period: 14
-    rsi_oversold: 30
-    rsi_overbought: 70
+    rsi_oversold: 25
+    rsi_overbought: 75
     use_slow_ma_filter: true
     slow_ma_period: 50
-    cooldown_sec: 120
-    loss_cooldown_sec: 240
+    cooldown_sec: 300
+    loss_cooldown_sec: 600
   - name: ema_cross
     qty: "0.001"
     leverage: 100
     fast_period: 12
     slow_period: 26
-    cooldown_sec: 90
-    loss_cooldown_sec: 150
+    cooldown_sec: 120
+    loss_cooldown_sec: 180
   - name: macd_cross
     qty: "0.001"
     leverage: 100
@@ -120,15 +126,15 @@ strategies:
     macd_slow: 26
     macd_signal: 9
     macd_require_zero: true
-    cooldown_sec: 120
-    loss_cooldown_sec: 180
+    cooldown_sec: 180
+    loss_cooldown_sec: 300
   - name: donchian_breakout
     qty: "0.001"
     leverage: 100
     donchian_period: 20
-    breakout_bps: 5
-    cooldown_sec: 120
-    loss_cooldown_sec: 180
+    breakout_bps: 12
+    cooldown_sec: 180
+    loss_cooldown_sec: 300
   # --- enable for full quant pack ---
   # - name: bollinger_bounce
   #   qty: "0.001"
@@ -167,7 +173,7 @@ signals:
     poly_yes_bullish: 0.58
     poly_yes_bearish: 0.42
     size_mult_min: 0.4
-    size_mult_max: 1.35
+    size_mult_max: 1.0
     align_boost: 0.2
 
 # 5m candlestick PNGs from live 1m klines (pure Go, no Chrome).

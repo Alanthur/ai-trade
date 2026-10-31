@@ -66,6 +66,12 @@ type book struct {
 	engine *paper.Engine
 	router *paper.Router
 	store  *paper.JSONStore
+
+	// dayPnL tracks calendar-day realized PnL for max_daily_loss_usdt pause.
+	dayMu       sync.Mutex
+	dayKey      string // YYYY-MM-DD in daemon loc
+	dayRealized decimal.Decimal
+	dayPaused   bool
 }
 
 // App is the single in-process runtime: market feed + strategies + paper + review scheduler.
@@ -650,6 +656,13 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
 		if !sig.ReduceOnly {
+			if a.dailyLossPaused(b) {
+				a.log.Info("skip open: max daily loss pause",
+					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
+					"day_realized", b.dayRealized.StringFixed(4),
+					"max_daily_loss_usdt", fmt.Sprintf("%.2f", b.cfg.MaxDailyLossFloor(a.cfg.Paper)))
+				continue
+			}
 			if skip, why := a.fundingBlocksOpen(sig); skip {
 				a.log.Info("skip open: funding filter",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "detail", why)
@@ -724,10 +737,12 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 	sig.Leverage = lev
 
 	avail := b.engine.Account().AvailableMargin()
+	maxNotional := b.cfg.MaxNotionalFloor(a.cfg.Paper)
 	plan := paper.PlanOpenForMinMove(
 		qtyDefault, markDec, avail,
 		decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
 		b.engine.Fees(), lev, maxLev,
+		decimal.NewFromFloat(maxNotional),
 	)
 
 	a.log.Info("open size plan",
@@ -742,6 +757,7 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 		"leverage", plan.Leverage,
 		"avail_margin", plan.Avail.StringFixed(4),
 		"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
+		"max_notional_usdt", fmt.Sprintf("%.2f", maxNotional),
 		"reason", sig.Reason,
 	)
 
@@ -891,11 +907,93 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 		return
 	}
 	pnl, err := decimal.NewFromString(ack.RealizedPnL)
-	if err != nil || !pnl.IsNegative() {
+	if err != nil {
+		return
+	}
+	a.noteDayRealized(b, pnl)
+	if !pnl.IsNegative() {
 		return
 	}
 	if n, ok := b.strat.(strategy.LossNotifier); ok {
 		n.NotifyLoss(sym, time.Now())
+	}
+}
+
+func (a *App) nowLocal() time.Time {
+	now := time.Now()
+	if a.opts.Clock != nil {
+		now = a.opts.Clock.Now()
+	}
+	if a.loc != nil {
+		return now.In(a.loc)
+	}
+	return now
+}
+
+// noteDayRealized accumulates calendar-day realized PnL and may pause opens.
+func (a *App) noteDayRealized(b *book, pnl decimal.Decimal) {
+	if b == nil || a == nil {
+		return
+	}
+	limit := b.cfg.MaxDailyLossFloor(a.cfg.Paper)
+	if limit <= 0 {
+		return
+	}
+	day := a.nowLocal().Format("2006-01-02")
+	b.dayMu.Lock()
+	defer b.dayMu.Unlock()
+	if b.dayKey != day {
+		b.dayKey = day
+		b.dayRealized = decimal.Zero
+		b.dayPaused = false
+	}
+	b.dayRealized = b.dayRealized.Add(pnl)
+	if !b.dayPaused && b.dayRealized.LessThanOrEqual(decimal.NewFromFloat(-limit)) {
+		b.dayPaused = true
+		a.log.Warn("strategy paused: max daily loss",
+			"strategy", b.id,
+			"day", day,
+			"day_realized", b.dayRealized.StringFixed(4),
+			"max_daily_loss_usdt", fmt.Sprintf("%.2f", limit),
+		)
+	}
+}
+
+// dailyLossPaused reports whether new opens are blocked for the local calendar day.
+func (a *App) dailyLossPaused(b *book) bool {
+	if b == nil || a == nil {
+		return false
+	}
+	limit := b.cfg.MaxDailyLossFloor(a.cfg.Paper)
+	if limit <= 0 {
+		return false
+	}
+	day := a.nowLocal().Format("2006-01-02")
+	b.dayMu.Lock()
+	defer b.dayMu.Unlock()
+	if b.dayKey != day {
+		b.dayKey = day
+		b.dayRealized = decimal.Zero
+		b.dayPaused = false
+		return false
+	}
+	return b.dayPaused
+}
+
+// clearDayPnL resets day loss tracking (called after paper auto-reset).
+func (a *App) clearDayPnL() {
+	if a == nil {
+		return
+	}
+	for _, b := range a.books {
+		if b == nil {
+			continue
+		}
+		b.dayMu.Lock()
+		b.dayKey = ""
+		b.dayRealized = decimal.Zero
+		b.dayPaused = false
+		b.dayMu.Unlock()
 	}
 }
 

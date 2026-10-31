@@ -26,14 +26,20 @@ type OpenSizePlan struct {
 }
 
 // PlanOpenForMinMove sizes an open so move_usdt = frac*mark*qty >= minMoveUSDT,
-// capped by available margin at leverage (fee + slippage buffer via MaxAffordableQty).
+// capped by available margin at leverage (fee + slippage buffer via MaxAffordableQty)
+// and optional maxNotionalUSDT (mark*qty cap; 0 disables).
 //
-// lev is clamped to [1, maxLev]. minMoveUSDT ≤ 0 disables sizing (returns qtyDefault).
-// moveFrac ≤ 0 with a positive threshold → Skip (cannot meet a move floor).
+// lev is clamped to [1, maxLev]. minMoveUSDT ≤ 0 disables move sizing but still applies
+// the notional cap when set. moveFrac ≤ 0 with a positive threshold → Skip.
 func PlanOpenForMinMove(
 	qtyDefault, mark, avail, minMoveUSDT, moveFrac decimal.Decimal,
 	fees FeeConfig, lev, maxLev int,
+	maxNotionalUSDT ...decimal.Decimal,
 ) OpenSizePlan {
+	maxNotional := decimal.Zero
+	if len(maxNotionalUSDT) > 0 {
+		maxNotional = maxNotionalUSDT[0]
+	}
 	if lev <= 0 {
 		lev = 1
 	}
@@ -49,8 +55,14 @@ func PlanOpenForMinMove(
 		Threshold:  minMoveUSDT,
 	}
 	if !minMoveUSDT.GreaterThan(decimal.Zero) {
-		plan.MoveAtQty = moveUSDTDec(moveFrac, mark, qtyDefault)
-		plan.MarginUsed = estimateMargin(mark, qtyDefault, fees, lev)
+		qty := qtyDefault
+		if capped, ok := capQtyByNotional(qty, mark, maxNotional); ok {
+			qty = capped
+		}
+		plan.QtyCapped = qty
+		plan.MaxQty = qty
+		plan.MoveAtQty = moveUSDTDec(moveFrac, mark, qty)
+		plan.MarginUsed = estimateMargin(mark, qty, fees, lev)
 		return plan
 	}
 	if !mark.GreaterThan(decimal.Zero) {
@@ -69,12 +81,15 @@ func PlanOpenForMinMove(
 	plan.QtyNeeded = minMoveUSDT.Div(denom)
 
 	maxQ := MaxAffordableQty(mark, avail, fees.TakerRate, fees.SlippageBPS, lev)
+	if capped, ok := capQtyByNotional(maxQ, mark, maxNotional); ok {
+		maxQ = capped
+	}
 	plan.MaxQty = maxQ
 	if !maxQ.GreaterThan(decimal.Zero) {
 		plan.Skip = true
 		plan.Reason = fmt.Sprintf(
-			"no affordable qty (avail=%s lev=%d mark=%s)",
-			avail.StringFixed(4), lev, mark.StringFixed(2),
+			"no affordable qty (avail=%s lev=%d mark=%s max_notional=%s)",
+			avail.StringFixed(4), lev, mark.StringFixed(2), maxNotional.StringFixed(2),
 		)
 		return plan
 	}
@@ -91,14 +106,13 @@ func PlanOpenForMinMove(
 	plan.MoveAtQty = moveUSDTDec(moveFrac, mark, qty)
 	plan.MarginUsed = estimateMargin(mark, qty, fees, lev)
 
-	// Skip only when we could not afford qty_needed (capped at max_qty) and move is still short.
-	// If qty_needed fits, accept even when frac*mark*(min/denom) is a hair under min from decimal Div dust.
+	// Skip when even at the (margin ∩ notional) cap, move is still short of the floor.
 	if plan.MoveAtQty.LessThan(minMoveUSDT) && plan.QtyNeeded.GreaterThan(maxQ) {
 		plan.Skip = true
 		plan.Reason = fmt.Sprintf(
-			"signal too weak even at full margin: move_usdt=%s < min_open_move_usdt=%s (qty_capped=%s max_qty=%s avail=%s lev=%dx)",
+			"signal too weak even at size cap: move_usdt=%s < min_open_move_usdt=%s (qty_capped=%s max_qty=%s avail=%s lev=%dx max_notional=%s)",
 			plan.MoveAtQty.StringFixed(6), minMoveUSDT.StringFixed(2),
-			qty.String(), maxQ.String(), avail.StringFixed(4), lev,
+			qty.String(), maxQ.String(), avail.StringFixed(4), lev, maxNotional.StringFixed(2),
 		)
 		return plan
 	}
@@ -106,6 +120,21 @@ func PlanOpenForMinMove(
 		plan.MoveAtQty = minMoveUSDT
 	}
 	return plan
+}
+
+// capQtyByNotional returns min(qty, maxNotional/mark) when maxNotional > 0.
+func capQtyByNotional(qty, mark, maxNotional decimal.Decimal) (decimal.Decimal, bool) {
+	if !maxNotional.GreaterThan(decimal.Zero) || !mark.GreaterThan(decimal.Zero) {
+		return qty, false
+	}
+	lim := maxNotional.Div(mark)
+	if !lim.GreaterThan(decimal.Zero) {
+		return decimal.Zero, true
+	}
+	if qty.GreaterThan(lim) {
+		return lim, true
+	}
+	return qty, true
 }
 
 func moveUSDTDec(frac, mark, qty decimal.Decimal) decimal.Decimal {

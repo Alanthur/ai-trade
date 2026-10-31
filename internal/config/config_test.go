@@ -58,17 +58,20 @@ strategies:
 
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
-	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 10 ||
-		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 12 {
+	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 12 ||
+		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 18 {
 		t.Fatalf("defaults close=%v move=%v target=%v edge=%v",
 			cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenMoveFloor(),
 			cfg.Paper.OpenTargetPnL(), cfg.Paper.EdgeBPS())
 	}
-	if cfg.Paper.MinHoldDuration().Seconds() != 60 {
-		t.Fatalf("min_hold=%v want 60s", cfg.Paper.MinHoldDuration())
+	if cfg.Paper.MinHoldDuration().Seconds() != 120 {
+		t.Fatalf("min_hold=%v want 120s", cfg.Paper.MinHoldDuration())
 	}
-	if cfg.Paper.StopLossBPSFloor() != 30 || cfg.Paper.TakeProfitBPSFloor() != 50 {
+	if cfg.Paper.StopLossBPSFloor() != 40 || cfg.Paper.TakeProfitBPSFloor() != 80 {
 		t.Fatalf("stop_bps=%v tp_bps=%v", cfg.Paper.StopLossBPSFloor(), cfg.Paper.TakeProfitBPSFloor())
+	}
+	if cfg.Paper.MaxNotionalFloor() != 6000 || cfg.Paper.MaxDailyLossFloor() != 80 {
+		t.Fatalf("max_notional=%v max_daily_loss=%v", cfg.Paper.MaxNotionalFloor(), cfg.Paper.MaxDailyLossFloor())
 	}
 	if cfg.Paper.StopLossFloor() != 0 || cfg.Paper.TakeProfitFloor() != 0 {
 		t.Fatalf("abs stop/tp should default off, got stop=%v tp=%v",
@@ -76,6 +79,37 @@ func TestPaperPnLGateDefaults(t *testing.T) {
 	}
 	if cfg.Paper.FundingPauseAbs() != 0.0005 {
 		t.Fatalf("funding pause=%v", cfg.Paper.FundingPauseAbs())
+	}
+}
+
+func TestEnabledStrategiesSkipsDisabled(t *testing.T) {
+	cfg := Default()
+	got := EnabledStrategies(cfg)
+	for _, s := range got {
+		if s.Name == "rsi_reversion" {
+			t.Fatal("rsi_reversion should be disabled by default")
+		}
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+strategies:
+  - name: ema_cross
+    enabled: true
+  - name: rsi_reversion
+    enabled: false
+  - name: tick_momentum
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = EnabledStrategies(loaded)
+	if len(got) != 2 {
+		t.Fatalf("want 2 enabled, got %d %+v", len(got), got)
 	}
 }
 

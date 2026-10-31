@@ -11,15 +11,19 @@ import (
 
 // MACrossoverConfig parameterizes the SMA crossover strategy on closed 1m closes.
 type MACrossoverConfig struct {
-	Qty        string
-	Leverage   int
-	FastPeriod int
-	SlowPeriod int
+	Qty               string
+	Leverage          int
+	FastPeriod        int
+	SlowPeriod        int
+	Regime            RegimeConfig
+	DisableRegimeGate bool
 }
 
 // MACrossover emits long/short intents when fast SMA crosses slow SMA on closed 1m bars.
+// Prefer trend regimes (skip chop/unknown) to avoid fee-heavy whipsaw crosses.
 type MACrossover struct {
-	cfg MACrossoverConfig
+	cfg    MACrossoverConfig
+	regime *RegimeTracker
 
 	mu      sync.Mutex
 	closes  map[exchange.Symbol][]float64
@@ -45,6 +49,7 @@ func NewMACrossover(cfg MACrossoverConfig) *MACrossover {
 	}
 	return &MACrossover{
 		cfg:     cfg,
+		regime:  NewRegimeTracker(cfg.Regime),
 		closes:  make(map[exchange.Symbol][]float64),
 		prevRel: make(map[exchange.Symbol]int),
 	}
@@ -52,7 +57,14 @@ func NewMACrossover(cfg MACrossoverConfig) *MACrossover {
 
 func (s *MACrossover) Name() string { return "ma_crossover" }
 
-func (s *MACrossover) OnMark(context.Context, exchange.MarkPrice) ([]Signal, error) {
+func (s *MACrossover) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signal, error) {
+	px, err := parseFloat(m.Price)
+	if err != nil || px <= 0 {
+		return nil, nil
+	}
+	if !s.cfg.DisableRegimeGate {
+		s.regime.ObserveMark(m.Symbol, px)
+	}
 	return nil, nil
 }
 
@@ -70,6 +82,30 @@ func (s *MACrossover) OnKline(_ context.Context, k exchange.Kline) ([]Signal, er
 	closePx, err := parseFloat(k.Close)
 	if err != nil || closePx <= 0 {
 		return nil, nil
+	}
+
+	if !s.cfg.DisableRegimeGate {
+		reg := s.regime.ObserveMark(k.Symbol, closePx)
+		if reg != RegimeTrend {
+			s.mu.Lock()
+			hist := append(s.closes[k.Symbol], closePx)
+			need := s.cfg.SlowPeriod
+			if len(hist) > need*3 {
+				hist = hist[len(hist)-need*3:]
+			}
+			s.closes[k.Symbol] = hist
+			if len(hist) >= need {
+				fast := sma(hist, s.cfg.FastPeriod)
+				slow := sma(hist, s.cfg.SlowPeriod)
+				if fast > slow {
+					s.prevRel[k.Symbol] = 1
+				} else if fast < slow {
+					s.prevRel[k.Symbol] = -1
+				}
+			}
+			s.mu.Unlock()
+			return nil, nil
+		}
 	}
 
 	s.mu.Lock()
@@ -103,10 +139,10 @@ func (s *MACrossover) OnKline(_ context.Context, k exchange.Kline) ([]Signal, er
 	}
 
 	side := exchange.SideBuy
-	reason := fmt.Sprintf("golden cross fast=%.4f slow=%.4f close=%.4f", fast, slow, closePx)
+	reason := fmt.Sprintf("golden cross fast=%.4f slow=%.4f close=%.4f regime=trend", fast, slow, closePx)
 	if rel < 0 {
 		side = exchange.SideSell
-		reason = fmt.Sprintf("death cross fast=%.4f slow=%.4f close=%.4f", fast, slow, closePx)
+		reason = fmt.Sprintf("death cross fast=%.4f slow=%.4f close=%.4f regime=trend", fast, slow, closePx)
 	}
 	mid := (fast + slow) / 2
 	moveFrac := 0.0
@@ -139,6 +175,11 @@ func (s *MACrossover) SeedCloses(symbol exchange.Symbol, closes []float64) {
 			s.prevRel[symbol] = -1
 		}
 	}
+}
+
+// SetDisableRegimeGate is used by tests/smoke.
+func (s *MACrossover) SetDisableRegimeGate(v bool) {
+	s.cfg.DisableRegimeGate = v
 }
 
 // Ensure MACrossover implements Strategy.

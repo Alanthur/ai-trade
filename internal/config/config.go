@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.15.0-paper-auto-reset"
+const Version = "0.16.0-fee-bleed-cut"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -48,17 +48,24 @@ type PaperConfig struct {
 	// MinHoldSec: block ALL closes until position held this many seconds (default 60; 0 disables).
 	// No emergency stop before min hold except optional hard liquidation (not implemented in paper).
 	MinHoldSec *int `yaml:"min_hold_sec"`
-	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 10; 0 disables).
+	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 12; 0 disables).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
 	// MinOpenTargetPnLUSDT: optional soft size-up within margin so qty*mark*(min_edge_bps/1e4) >= this
 	// (default 0 = off; prefer min_open_move_usdt). Legacy AT-11 size-up key.
 	MinOpenTargetPnLUSDT *float64 `yaml:"min_open_target_pnl_usdt"`
-	// MinEdgeBPS is the assumed edge (bps) for soft size-up and poly_news open-move proxy (default 10).
+	// MinEdgeBPS is the assumed edge (bps) for soft size-up and poly_news open-move proxy (default 18).
+	// Should exceed taker RT (~8 bps fee + ~8 bps slip) so size-up is not fee-negative by construction.
 	MinEdgeBPS *float64 `yaml:"min_edge_bps"`
-	// StopLossBPS: primary stop — unrealized/realized loss vs notional in bps (default 30; 0 off).
+	// MaxNotionalUSDT caps mark*qty on opens (default 6000; 0 disables). Prevents 100x size-up
+	// from always filling max margin — RT fees stay << expected edge dollars.
+	MaxNotionalUSDT *float64 `yaml:"max_notional_usdt"`
+	// MaxDailyLossUSDT: per-strategy calendar-day realized PnL floor; at/under −this, pause new opens
+	// until next local day cut (or auto-reset). Default 80; 0 disables.
+	MaxDailyLossUSDT *float64 `yaml:"max_daily_loss_usdt"`
+	// StopLossBPS: primary stop — unrealized/realized loss vs notional in bps (default 40; 0 off).
 	// Should be ≥ round-trip fee+slip (~16 bps). Can close even when |pnl| < min_close_abs_pnl_usdt.
 	StopLossBPS *float64 `yaml:"stop_loss_bps"`
-	// TakeProfitBPS: primary take-profit in bps of notional (default 50; 0 off).
+	// TakeProfitBPS: primary take-profit in bps of notional (default 80; 0 off). Asymmetric vs stop.
 	TakeProfitBPS *float64 `yaml:"take_profit_bps"`
 	// StopLossAbsPnLUSDT: deprecated as primary; optional abs USDT stop (default 0 = off). Prefer stop_loss_bps.
 	StopLossAbsPnLUSDT *float64 `yaml:"stop_loss_abs_pnl_usdt"`
@@ -76,6 +83,22 @@ type PaperConfig struct {
 	AutoResetCooldownSec int `yaml:"auto_reset_cooldown_sec"`
 	// AutoResetConsecutiveRejects: fire after this many consecutive pool-DD (or margin) rejects (default 5).
 	AutoResetConsecutiveRejects int `yaml:"auto_reset_consecutive_rejects"`
+}
+
+// MaxNotionalFloor returns the open notional cap in USDT (default 6000; 0 disables).
+func (p PaperConfig) MaxNotionalFloor() float64 {
+	if p.MaxNotionalUSDT != nil {
+		return *p.MaxNotionalUSDT
+	}
+	return 6000
+}
+
+// MaxDailyLossFloor returns per-strategy day loss pause threshold (default 80; 0 disables).
+func (p PaperConfig) MaxDailyLossFloor() float64 {
+	if p.MaxDailyLossUSDT != nil {
+		return *p.MaxDailyLossUSDT
+	}
+	return 80
 }
 
 // AutoResetEnabled reports whether paper auto-reset is on (default true for continuous paper testing).
@@ -112,12 +135,12 @@ func (p PaperConfig) CloseAbsPnLFloor() float64 {
 	return 10
 }
 
-// OpenMoveFloor returns the open-move gate in USDT (default 10; 0 disables).
+// OpenMoveFloor returns the open-move gate in USDT (default 12; 0 disables).
 func (p PaperConfig) OpenMoveFloor() float64 {
 	if p.MinOpenMoveUSDT != nil {
 		return *p.MinOpenMoveUSDT
 	}
-	return 10
+	return 12
 }
 
 // OpenTargetPnL returns the optional soft size-up target in USDT (default 0 = off).
@@ -128,17 +151,17 @@ func (p PaperConfig) OpenTargetPnL() float64 {
 	return 0
 }
 
-// EdgeBPS returns the assumed move in bps for soft size-up / poly_news proxy (default 10).
+// EdgeBPS returns the assumed move in bps for soft size-up / poly_news proxy (default 18).
 func (p PaperConfig) EdgeBPS() float64 {
 	if p.MinEdgeBPS != nil {
 		return *p.MinEdgeBPS
 	}
-	return 10
+	return 18
 }
 
-// MinHoldDuration returns the minimum hold time (default 60s; 0 disables).
+// MinHoldDuration returns the minimum hold time (default 120s; 0 disables).
 func (p PaperConfig) MinHoldDuration() time.Duration {
-	sec := 60
+	sec := 120
 	if p.MinHoldSec != nil {
 		sec = *p.MinHoldSec
 	}
@@ -148,20 +171,20 @@ func (p PaperConfig) MinHoldDuration() time.Duration {
 	return time.Duration(sec) * time.Second
 }
 
-// StopLossBPSFloor returns stop-loss in bps of notional (default 30; 0 disables).
+// StopLossBPSFloor returns stop-loss in bps of notional (default 40; 0 disables).
 func (p PaperConfig) StopLossBPSFloor() float64 {
 	if p.StopLossBPS != nil {
 		return *p.StopLossBPS
 	}
-	return 30
+	return 40
 }
 
-// TakeProfitBPSFloor returns take-profit in bps of notional (default 50; 0 disables).
+// TakeProfitBPSFloor returns take-profit in bps of notional (default 80; 0 disables).
 func (p PaperConfig) TakeProfitBPSFloor() float64 {
 	if p.TakeProfitBPS != nil {
 		return *p.TakeProfitBPS
 	}
-	return 50
+	return 80
 }
 
 // StopLossFloor returns optional abs USDT stop (default 0 = off; prefer StopLossBPSFloor).
@@ -306,6 +329,8 @@ type StrategyConfig struct {
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
 	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend | manual
 	Name string `yaml:"name"`
+	// Enabled: nil/true = run; false = keep YAML entry but skip book (preferred over delete).
+	Enabled *bool `yaml:"enabled"`
 	// Qty is the paper order size as a decimal string.
 	Qty string `yaml:"qty"`
 	// Leverage for opens (capped by paper.max_leverage / risk).
@@ -361,6 +386,18 @@ type StrategyConfig struct {
 
 	// MinOpenMoveUSDT overrides paper.min_open_move_usdt for this strategy (nil = inherit).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
+	// MaxNotionalUSDT overrides paper.max_notional_usdt for this strategy (nil = inherit).
+	MaxNotionalUSDT *float64 `yaml:"max_notional_usdt"`
+	// MaxDailyLossUSDT overrides paper.max_daily_loss_usdt for this strategy (nil = inherit).
+	MaxDailyLossUSDT *float64 `yaml:"max_daily_loss_usdt"`
+}
+
+// IsEnabled reports whether the strategy should run (default true).
+func (s StrategyConfig) IsEnabled() bool {
+	if s.Enabled == nil {
+		return true
+	}
+	return *s.Enabled
 }
 
 // OpenMoveFloor returns this strategy's open-move gate, falling back to paper when unset.
@@ -369,6 +406,22 @@ func (s StrategyConfig) OpenMoveFloor(paper PaperConfig) float64 {
 		return *s.MinOpenMoveUSDT
 	}
 	return paper.OpenMoveFloor()
+}
+
+// MaxNotionalFloor returns this strategy's notional cap, falling back to paper when unset.
+func (s StrategyConfig) MaxNotionalFloor(paper PaperConfig) float64 {
+	if s.MaxNotionalUSDT != nil {
+		return *s.MaxNotionalUSDT
+	}
+	return paper.MaxNotionalFloor()
+}
+
+// MaxDailyLossFloor returns this strategy's day-loss pause, falling back to paper when unset.
+func (s StrategyConfig) MaxDailyLossFloor(paper PaperConfig) float64 {
+	if s.MaxDailyLossUSDT != nil {
+		return *s.MaxDailyLossUSDT
+	}
+	return paper.MaxDailyLossFloor()
 }
 
 // AutoTradeEnabled returns whether auto paper trading is on (default true).
@@ -386,19 +439,21 @@ func Default() Root {
 		Market:  MarketConfig{ID: "binance_usdm_mainnet_public"},
 		Symbols: []string{"BTCUSDT", "ETHUSDT"},
 		Paper: PaperConfig{
-			InitialEquityUSDT:    500,
-			MaxLeverage:          100,
-			TakerFeeRate:         0.0004,
-			SlippageBPS:          4,
-			MinCloseAbsPnLUSDT:   float64Ptr(10),
-			MinHoldSec:           intPtr(60),
-			MinOpenMoveUSDT:      float64Ptr(10),
-			MinOpenTargetPnLUSDT: float64Ptr(0),
-			MinEdgeBPS:           float64Ptr(12),
-			StopLossBPS:          float64Ptr(30),
-			TakeProfitBPS:        float64Ptr(50),
-			StopLossAbsPnLUSDT:   float64Ptr(0),
-			TakeProfitAbsPnLUSDT: float64Ptr(0),
+			InitialEquityUSDT:           500,
+			MaxLeverage:                 100,
+			TakerFeeRate:                0.0004,
+			SlippageBPS:                 4,
+			MinCloseAbsPnLUSDT:          float64Ptr(10),
+			MinHoldSec:                  intPtr(120),
+			MinOpenMoveUSDT:             float64Ptr(12),
+			MinOpenTargetPnLUSDT:        float64Ptr(0),
+			MinEdgeBPS:                  float64Ptr(18),
+			MaxNotionalUSDT:             float64Ptr(6000),
+			MaxDailyLossUSDT:            float64Ptr(80),
+			StopLossBPS:                 float64Ptr(40),
+			TakeProfitBPS:               float64Ptr(80),
+			StopLossAbsPnLUSDT:          float64Ptr(0),
+			TakeProfitAbsPnLUSDT:        float64Ptr(0),
 			PauseFundingAbs:             float64Ptr(0.0005),
 			FundingPollSec:              60,
 			AutoResetOnBlock:            boolPtr(true),
@@ -434,15 +489,15 @@ func Default() Root {
 			},
 			{
 				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
-				TickWindow: 28, MomentumBPS: 16, CooldownSec: 90, LossCooldownSec: 150,
+				TickWindow: 28, MomentumBPS: 20, CooldownSec: 150, LossCooldownSec: 300,
 			},
 			{
 				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
-				MarkWindow: 45, ReversionBPS: 25, CooldownSec: 120, LossCooldownSec: 240,
+				MarkWindow: 45, ReversionBPS: 30, CooldownSec: 180, LossCooldownSec: 360,
 			},
 			{
 				Name: "range_breakout", Qty: "0.001", Leverage: 100,
-				RangeBars: 20, BreakoutBPS: 10, CooldownSec: 120, LossCooldownSec: 180,
+				RangeBars: 20, BreakoutBPS: 14, CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				Name: "poly_news", Qty: "0.001", Leverage: 100,
@@ -450,23 +505,24 @@ func Default() Root {
 			// Quant pack (open-source inspired). Sensible subset enabled by default;
 			// uncomment bollinger_bounce / supertrend in YAML to enable all six.
 			{
-				Name: "rsi_reversion", Qty: "0.001", Leverage: 100,
-				RSIPeriod: 14, RSIOversold: 30, RSIOverbought: 70,
+				// Disabled by default after 10-31 fee bleed (−251 PnL / 195 fees). Keep YAML for re-enable.
+				Name: "rsi_reversion", Qty: "0.001", Leverage: 100, Enabled: boolPtr(false),
+				RSIPeriod: 14, RSIOversold: 25, RSIOverbought: 75,
 				UseSlowMAFilter: true, SlowMAPeriod: 50,
-				CooldownSec: 120, LossCooldownSec: 240,
+				CooldownSec: 300, LossCooldownSec: 600,
 			},
 			{
 				Name: "ema_cross", Qty: "0.001", Leverage: 100,
-				FastPeriod: 12, SlowPeriod: 26, CooldownSec: 90, LossCooldownSec: 150,
+				FastPeriod: 12, SlowPeriod: 26, CooldownSec: 120, LossCooldownSec: 180,
 			},
 			{
 				Name: "macd_cross", Qty: "0.001", Leverage: 100,
 				MACDFast: 12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
-				CooldownSec: 120, LossCooldownSec: 180,
+				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				Name: "donchian_breakout", Qty: "0.001", Leverage: 100,
-				DonchianPeriod: 20, BreakoutBPS: 5, CooldownSec: 120, LossCooldownSec: 180,
+				DonchianPeriod: 20, BreakoutBPS: 12, CooldownSec: 180, LossCooldownSec: 300,
 			},
 		},
 		Signals: defaultSignals(),
@@ -512,7 +568,7 @@ func defaultSignals() SignalsConfig {
 			PolyYesBullish:  0.58,
 			PolyYesBearish:  0.42,
 			SizeMultMin:     0.4,
-			SizeMultMax:     1.35,
+			SizeMultMax:     1.0,
 			AlignBoost:      0.2,
 		},
 	}
@@ -520,12 +576,13 @@ func defaultSignals() SignalsConfig {
 
 // EnabledStrategies returns the strategies that should run.
 // Non-empty Strategies wins; otherwise a single Strategy entry.
+// Entries with enabled: false are skipped (config flag preferred over delete).
 func EnabledStrategies(root Root) []StrategyConfig {
 	if len(root.Strategies) > 0 {
 		out := make([]StrategyConfig, 0, len(root.Strategies))
 		for _, c := range root.Strategies {
 			c = withStrategyDefaults(c, root.Strategy)
-			if strings.TrimSpace(c.Name) == "" {
+			if strings.TrimSpace(c.Name) == "" || !c.IsEnabled() {
 				continue
 			}
 			out = append(out, c)
@@ -535,6 +592,9 @@ func EnabledStrategies(root Root) []StrategyConfig {
 	c := withStrategyDefaults(root.Strategy, Default().Strategy)
 	if strings.TrimSpace(c.Name) == "" {
 		c.Name = "ma_crossover"
+	}
+	if !c.IsEnabled() {
+		return nil
 	}
 	return []StrategyConfig{c}
 }
@@ -605,6 +665,12 @@ func mergeRoot(base, overlay Root) Root {
 	}
 	if overlay.Paper.MinEdgeBPS != nil {
 		out.Paper.MinEdgeBPS = overlay.Paper.MinEdgeBPS
+	}
+	if overlay.Paper.MaxNotionalUSDT != nil {
+		out.Paper.MaxNotionalUSDT = overlay.Paper.MaxNotionalUSDT
+	}
+	if overlay.Paper.MaxDailyLossUSDT != nil {
+		out.Paper.MaxDailyLossUSDT = overlay.Paper.MaxDailyLossUSDT
 	}
 	if overlay.Paper.StopLossBPS != nil {
 		out.Paper.StopLossBPS = overlay.Paper.StopLossBPS
@@ -795,22 +861,28 @@ func applyDefaults(cfg *Root) {
 		cfg.Paper.MinCloseAbsPnLUSDT = float64Ptr(10)
 	}
 	if cfg.Paper.MinHoldSec == nil {
-		cfg.Paper.MinHoldSec = intPtr(60)
+		cfg.Paper.MinHoldSec = intPtr(120)
 	}
 	if cfg.Paper.MinOpenMoveUSDT == nil {
-		cfg.Paper.MinOpenMoveUSDT = float64Ptr(10)
+		cfg.Paper.MinOpenMoveUSDT = float64Ptr(12)
 	}
 	if cfg.Paper.MinOpenTargetPnLUSDT == nil {
 		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(0)
 	}
 	if cfg.Paper.MinEdgeBPS == nil {
-		cfg.Paper.MinEdgeBPS = float64Ptr(12)
+		cfg.Paper.MinEdgeBPS = float64Ptr(18)
+	}
+	if cfg.Paper.MaxNotionalUSDT == nil {
+		cfg.Paper.MaxNotionalUSDT = float64Ptr(6000)
+	}
+	if cfg.Paper.MaxDailyLossUSDT == nil {
+		cfg.Paper.MaxDailyLossUSDT = float64Ptr(80)
 	}
 	if cfg.Paper.StopLossBPS == nil {
-		cfg.Paper.StopLossBPS = float64Ptr(30)
+		cfg.Paper.StopLossBPS = float64Ptr(40)
 	}
 	if cfg.Paper.TakeProfitBPS == nil {
-		cfg.Paper.TakeProfitBPS = float64Ptr(50)
+		cfg.Paper.TakeProfitBPS = float64Ptr(80)
 	}
 	if cfg.Paper.StopLossAbsPnLUSDT == nil {
 		cfg.Paper.StopLossAbsPnLUSDT = float64Ptr(0)
@@ -975,13 +1047,13 @@ func withStrategyDefaults(c, def StrategyConfig) StrategyConfig {
 		c.TickWindow = 28
 	}
 	if c.MomentumBPS <= 0 {
-		c.MomentumBPS = 16
+		c.MomentumBPS = 20
 	}
 	if c.MarkWindow <= 0 {
 		c.MarkWindow = 45
 	}
 	if c.ReversionBPS <= 0 {
-		c.ReversionBPS = 25
+		c.ReversionBPS = 30
 	}
 	if c.RangeBars <= 0 {
 		c.RangeBars = 20

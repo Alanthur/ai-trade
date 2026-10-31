@@ -36,10 +36,11 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 	switch name {
 	case "", "ma_crossover", "ma", "sma":
 		return NewMACrossover(MACrossoverConfig{
-			Qty:        cfg.Qty,
-			Leverage:   cfg.Leverage,
-			FastPeriod: cfg.FastPeriod,
-			SlowPeriod: cfg.SlowPeriod,
+			Qty:               cfg.Qty,
+			Leverage:          cfg.Leverage,
+			FastPeriod:        cfg.FastPeriod,
+			SlowPeriod:        cfg.SlowPeriod,
+			DisableRegimeGate: cfg.DisableRegimeGate,
 		}), nil
 	case "tick_momentum", "momentum", "agg_momentum":
 		return NewTickMomentum(TickMomentumConfig{

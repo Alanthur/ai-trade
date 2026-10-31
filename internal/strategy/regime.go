@@ -40,14 +40,16 @@ type RegimeConfig struct {
 }
 
 // DefaultRegimeConfig returns conservative paper defaults.
+// 11-01 tighten: wider trend threshold + narrower chop band so MR skips mild trends
+// and momentum/breakout skips mild chop (cut regime-mismatch fee bleed).
 func DefaultRegimeConfig() RegimeConfig {
 	return RegimeConfig{
 		FastWindow:  20,
 		SlowWindow:  60,
-		TrendSepBPS: 8,
-		ChopSepBPS:  4,
+		TrendSepBPS: 12,
+		ChopSepBPS:  3,
 		ATRWindow:   20,
-		ATRTrendMin: 0.0004,
+		ATRTrendMin: 0.0005,
 	}
 }
 
