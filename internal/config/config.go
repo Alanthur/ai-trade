@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.16.0-fee-bleed-cut"
+const Version = "0.17.0-us-session-track"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -28,6 +28,46 @@ type Root struct {
 	Signals SignalsConfig `yaml:"signals"`
 	// Charts configures 5m candlestick PNG rendering from live 1m bars.
 	Charts ChartsConfig `yaml:"charts"`
+	// USEquity configures free public US index/ETF lead polling for us_session_track.
+	USEquity USEquityConfig `yaml:"us_equity"`
+}
+
+// USEquityConfig is the Phase-1 US cash-session lead (signal only; still crypto paper).
+type USEquityConfig struct {
+	// Enabled: nil/true = poll when us_session_track book present; false = never poll.
+	Enabled *bool `yaml:"enabled"`
+	// Provider: yahoo (default, no API key) | finnhub (optional; needs api_key_env).
+	Provider string `yaml:"provider"`
+	// Symbols are ETF/index proxies (Yahoo tickers), e.g. SPY, QQQ.
+	Symbols []string `yaml:"symbols"`
+	// LookbackMin is the short-horizon return window in minutes.
+	LookbackMin int `yaml:"lookback_min"`
+	// ReturnBPS is the abs avg-return threshold for risk-on/off.
+	ReturnBPS float64 `yaml:"return_bps"`
+	// UseEMACross optionally requires fast/slow EMA agreement on the first symbol.
+	UseEMACross *bool `yaml:"use_ema_cross"`
+	EMAFast     int   `yaml:"ema_fast"`
+	EMASlow     int   `yaml:"ema_slow"`
+	// PollSec is the Yahoo/Finnhub poll interval during RTH (outside RTH: idle heartbeat).
+	PollSec int `yaml:"poll_sec"`
+	// APIKeyEnv is only needed for provider=finnhub (e.g. FINNHUB_API_KEY). Yahoo needs none.
+	APIKeyEnv string `yaml:"api_key_env"`
+}
+
+// USEquityEnabled reports whether US equity lead polling is on (default true).
+func (u USEquityConfig) USEquityEnabled() bool {
+	if u.Enabled == nil {
+		return true
+	}
+	return *u.Enabled
+}
+
+// EMACrossEnabled reports whether EMA confirmation is on (default true).
+func (u USEquityConfig) EMACrossEnabled() bool {
+	if u.UseEMACross == nil {
+		return true
+	}
+	return *u.UseEMACross
 }
 
 type MarketConfig struct {
@@ -327,7 +367,8 @@ func (s SignalsConfig) SignalsEnabled() bool {
 // StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
-	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend | manual
+	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend |
+	// us_session_track | manual
 	Name string `yaml:"name"`
 	// Enabled: nil/true = run; false = keep YAML entry but skip book (preferred over delete).
 	Enabled *bool `yaml:"enabled"`
@@ -524,9 +565,32 @@ func Default() Root {
 				Name: "donchian_breakout", Qty: "0.001", Leverage: 100,
 				DonchianPeriod: 20, BreakoutBPS: 12, CooldownSec: 180, LossCooldownSec: 300,
 			},
+			{
+				// US RTH lead (Yahoo SPY/QQQ, no key) → crypto paper only; idle outside session.
+				Name: "us_session_track", Qty: "0.001", Leverage: 100,
+				CooldownSec: 180, LossCooldownSec: 300,
+			},
 		},
-		Signals: defaultSignals(),
-		Charts:  defaultCharts(),
+		Signals:  defaultSignals(),
+		Charts:   defaultCharts(),
+		USEquity: defaultUSEquity(),
+	}
+}
+
+func defaultUSEquity() USEquityConfig {
+	on := true
+	return USEquityConfig{
+		Enabled:     &on,
+		Provider:    "yahoo",
+		Symbols:     []string{"SPY", "QQQ"},
+		LookbackMin: 15,
+		ReturnBPS:   12,
+		UseEMACross: &on,
+		EMAFast:     5,
+		EMASlow:     12,
+		PollSec:     60,
+		// Finnhub free tier optional fallback — set provider: finnhub + api_key_env.
+		APIKeyEnv: "FINNHUB_API_KEY",
 	}
 }
 
@@ -739,6 +803,42 @@ func mergeRoot(base, overlay Root) Root {
 	}
 	out.Signals = mergeSignals(out.Signals, overlay.Signals)
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
+	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
+	return out
+}
+
+func mergeUSEquity(base, overlay USEquityConfig) USEquityConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.Provider != "" {
+		out.Provider = overlay.Provider
+	}
+	if len(overlay.Symbols) > 0 {
+		out.Symbols = overlay.Symbols
+	}
+	if overlay.LookbackMin != 0 {
+		out.LookbackMin = overlay.LookbackMin
+	}
+	if overlay.ReturnBPS != 0 {
+		out.ReturnBPS = overlay.ReturnBPS
+	}
+	if overlay.UseEMACross != nil {
+		out.UseEMACross = overlay.UseEMACross
+	}
+	if overlay.EMAFast != 0 {
+		out.EMAFast = overlay.EMAFast
+	}
+	if overlay.EMASlow != 0 {
+		out.EMASlow = overlay.EMASlow
+	}
+	if overlay.PollSec != 0 {
+		out.PollSec = overlay.PollSec
+	}
+	if overlay.APIKeyEnv != "" {
+		out.APIKeyEnv = overlay.APIKeyEnv
+	}
 	return out
 }
 
@@ -939,6 +1039,41 @@ func applyDefaults(cfg *Root) {
 	}
 	applySignalsDefaults(&cfg.Signals)
 	applyChartsDefaults(&cfg.Charts)
+	applyUSEquityDefaults(&cfg.USEquity)
+}
+
+func applyUSEquityDefaults(u *USEquityConfig) {
+	def := defaultUSEquity()
+	if u.Enabled == nil {
+		u.Enabled = def.Enabled
+	}
+	if u.Provider == "" {
+		u.Provider = def.Provider
+	}
+	if len(u.Symbols) == 0 {
+		u.Symbols = def.Symbols
+	}
+	if u.LookbackMin <= 0 {
+		u.LookbackMin = def.LookbackMin
+	}
+	if u.ReturnBPS <= 0 {
+		u.ReturnBPS = def.ReturnBPS
+	}
+	if u.UseEMACross == nil {
+		u.UseEMACross = def.UseEMACross
+	}
+	if u.EMAFast <= 0 {
+		u.EMAFast = def.EMAFast
+	}
+	if u.EMASlow <= 0 {
+		u.EMASlow = def.EMASlow
+	}
+	if u.PollSec <= 0 {
+		u.PollSec = def.PollSec
+	}
+	if u.APIKeyEnv == "" {
+		u.APIKeyEnv = def.APIKeyEnv
+	}
 }
 
 func applyChartsDefaults(c *ChartsConfig) {

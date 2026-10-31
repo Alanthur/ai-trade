@@ -16,6 +16,7 @@ import (
 	"ai-trade/internal/console"
 	"ai-trade/internal/exchange"
 	"ai-trade/internal/exchange/binance"
+	"ai-trade/internal/exchange/usstock"
 	"ai-trade/internal/market"
 	"ai-trade/internal/paper"
 	"ai-trade/internal/review"
@@ -109,6 +110,9 @@ type App struct {
 	fundingCli *binance.FundingClient
 	fundingMu  sync.Mutex
 	funding    map[exchange.Symbol]float64 // signed last funding rate
+
+	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track paper bias.
+	usLead *usstock.LeadPoller
 
 	// 5m (or configured) OHLC aggregation + optional JSON persist + PNG scheduler.
 	bars       *market.BarAggregator
@@ -261,7 +265,54 @@ func New(opts Options) (*App, error) {
 	}
 	app.initSignals()
 	app.initCharts()
+	app.initUSEquityLead()
 	return app, nil
+}
+
+func (a *App) initUSEquityLead() {
+	if !a.cfg.USEquity.USEquityEnabled() {
+		return
+	}
+	hasTrack := false
+	for _, b := range a.books {
+		if _, ok := b.strat.(*strategy.USSessionTrack); ok {
+			hasTrack = true
+			break
+		}
+	}
+	if !hasTrack {
+		return
+	}
+	uc := a.cfg.USEquity
+	provider := strings.ToLower(strings.TrimSpace(uc.Provider))
+	if provider == "" {
+		provider = "yahoo"
+	}
+	if provider == "finnhub" {
+		keyEnv := uc.APIKeyEnv
+		if keyEnv == "" {
+			keyEnv = "FINNHUB_API_KEY"
+		}
+		if strings.TrimSpace(os.Getenv(keyEnv)) == "" {
+			a.log.Warn("us_equity provider=finnhub but env empty; falling back to yahoo (no key)",
+				"api_key_env", keyEnv)
+			provider = "yahoo"
+		} else {
+			// Phase-1: Finnhub path reserved; Yahoo covers free lead without paid keys.
+			a.log.Info("us_equity finnhub key present but Phase-1 uses Yahoo chart (no key); set provider=yahoo explicitly to silence")
+			provider = "yahoo"
+		}
+	}
+	_ = provider
+	a.usLead = usstock.NewLeadPoller(usstock.LeadConfig{
+		Symbols:     uc.Symbols,
+		LookbackMin: uc.LookbackMin,
+		ReturnBPS:   uc.ReturnBPS,
+		UseEMACross: uc.EMACrossEnabled(),
+		EMAFast:     uc.EMAFast,
+		EMASlow:     uc.EMASlow,
+		APIKeyEnv:   uc.APIKeyEnv,
+	})
 }
 
 func (a *App) initSignals() {
@@ -382,6 +433,11 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Charts.Interval, a.cfg.Charts.RenderEvery, a.cfg.Charts.Lookback,
 			resolvePath(a.cfg.Charts.OutputDir), a.cfg.Charts.ColorStyle)
 	}
+	if a.usLead != nil {
+		fmt.Printf("us_equity=on provider=yahoo symbols=%s lookback=%dm thresh=%.0fbps poll=%ds (RTH America/New_York; no API key)\n",
+			strings.Join(a.cfg.USEquity.Symbols, ","),
+			a.cfg.USEquity.LookbackMin, a.cfg.USEquity.ReturnBPS, a.cfg.USEquity.PollSec)
+	}
 
 	if a.opts.SmokeSignals {
 		return a.runSmokeSignals(ctx)
@@ -431,6 +487,13 @@ func (a *App) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			a.fundingLoop(ctx)
+		}()
+	}
+	if a.usLead != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.usEquityLoop(ctx)
 		}()
 	}
 	if a.bars != nil && a.cfg.Charts.ChartsEnabled() && !a.opts.SmokeChart {
@@ -1075,6 +1138,76 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		a.orderCount.Add(1)
 		a.logTrade(b.id, ack, reason)
 		a.notifyLossIfAny(b, sym, ack)
+	}
+}
+
+func (a *App) usEquityLoop(ctx context.Context) {
+	sec := a.cfg.USEquity.PollSec
+	if sec <= 0 {
+		sec = 60
+	}
+	// Outside RTH poll slowly so we notice session open without hammering Yahoo.
+	idleSec := sec * 5
+	if idleSec < 300 {
+		idleSec = 300
+	}
+	a.refreshUSEquity(ctx)
+	for {
+		wait := time.Duration(sec) * time.Second
+		if !usstock.IsRegularSession(time.Now()) {
+			wait = time.Duration(idleSec) * time.Second
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+			a.refreshUSEquity(ctx)
+		}
+	}
+}
+
+func (a *App) refreshUSEquity(ctx context.Context) {
+	if a.usLead == nil {
+		return
+	}
+	snap, err := a.usLead.Poll(ctx)
+	if err != nil {
+		a.log.Warn("us_equity lead poll", "err", err)
+		return
+	}
+	for _, b := range a.books {
+		if s, ok := b.strat.(*strategy.USSessionTrack); ok {
+			s.SetLead(snap)
+		}
+	}
+	if !snap.SessionOpen {
+		a.log.Debug("us_equity session closed", "label", snap.SessionLabel, "reason", snap.Reason)
+		return
+	}
+	parts := make([]string, 0, len(snap.Symbols))
+	for _, m := range snap.Symbols {
+		parts = append(parts, fmt.Sprintf("%s=%+.1fbps@%.2f", m.Symbol, m.ReturnBPS, m.Price))
+	}
+	a.log.Info("us_equity RTH lead",
+		"bias", snap.Bias.String(),
+		"avg_bps", fmt.Sprintf("%+.1f", snap.AvgReturnBPS),
+		"moves", strings.Join(parts, ","),
+		"ema_rel", snap.EMARel,
+		"crypto_side", cryptoSideFromBias(snap.Bias),
+		"reason", snap.Reason,
+	)
+}
+
+func cryptoSideFromBias(b usstock.Bias) string {
+	switch b {
+	case usstock.BiasLong:
+		return "long(buy BTC/ETH)"
+	case usstock.BiasShort:
+		return "short(sell BTC/ETH)"
+	default:
+		return "flat(idle)"
 	}
 }
 

@@ -60,6 +60,7 @@ func DefaultConfig() Config {
 			"macd_cross":        1.05,
 			"donchian_breakout": 1.05,
 			"supertrend":        1.0,
+			"us_session_track":  1.05, // US RTH lead; self-gated outside session
 			"manual":            1.0,
 		},
 	}
@@ -239,6 +240,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"macd_cross":        true,
 		"donchian_breakout": true,
 		"supertrend":        true,
+		"us_session_track":  true,
 		"manual":            true,
 	}
 	weights := map[string]float64{
@@ -253,6 +255,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"macd_cross":        1.0,
 		"donchian_breakout": 1.0,
 		"supertrend":        1.0,
+		"us_session_track":  1.0,
 		"manual":            1.0,
 	}
 	switch bias {
@@ -264,6 +267,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["ema_cross"] = 1.25
 		weights["macd_cross"] = 1.2
 		weights["supertrend"] = 1.2
+		weights["us_session_track"] = 1.15
 		weights["mean_reversion"] = 0.35
 		weights["rsi_reversion"] = 0.4
 		weights["bollinger_bounce"] = 0.4
@@ -286,6 +290,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["ema_cross"] = 0.85
 		weights["macd_cross"] = 0.85
 		weights["supertrend"] = 0.8
+		weights["us_session_track"] = 0.9
 		weights["ma_crossover"] = 1.0
 		enabled["poly_news"] = false
 		weights["poly_news"] = 0

@@ -1,6 +1,6 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.16 fee-bleed-cut: raise hold/edge, cap notional, disable rsi_reversion, day-loss pause.
+# v0.17 us-session-track: US RTH SPY/QQQ (Yahoo, no key) lead → crypto paper; fee-bleed-cut gates kept.
 # Honesty: no algorithm ensures profit — aim for better net expectancy / less fee bleed under 20% DD.
 
 market:
@@ -135,6 +135,13 @@ strategies:
     breakout_bps: 12
     cooldown_sec: 180
     loss_cooldown_sec: 300
+  # US regular session (America/New_York 09:30–16:00, DST-aware) SPY/QQQ lead → BTC/ETH paper.
+  # Idle outside RTH. Own 500U book. Inherits paper fee/min_hold/notional/day-loss gates.
+  - name: us_session_track
+    qty: "0.001"
+    leverage: 100
+    cooldown_sec: 180
+    loss_cooldown_sec: 300
   # --- enable for full quant pack ---
   # - name: bollinger_bounce
   #   qty: "0.001"
@@ -196,3 +203,18 @@ charts:
   output_dir: data/charts
   persist_dir: data/klines/5m
   color_style: ashare
+
+# US equity lead for us_session_track (Phase-1 signal only; still crypto paper, not US orders).
+# Default provider=yahoo uses public chart API — no API key. Optional Finnhub: set
+# provider: finnhub and export FINNHUB_API_KEY (Phase-1 still falls back to Yahoo).
+us_equity:
+  enabled: true
+  provider: yahoo
+  symbols: [SPY, QQQ]
+  lookback_min: 15
+  return_bps: 12
+  use_ema_cross: true
+  ema_fast: 5
+  ema_slow: 12
+  poll_sec: 60
+  api_key_env: FINNHUB_API_KEY

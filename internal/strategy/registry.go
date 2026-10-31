@@ -22,6 +22,7 @@ var KnownNames = []string{
 	"macd_cross",
 	"donchian_breakout",
 	"supertrend",
+	"us_session_track",
 	"manual",
 }
 
@@ -146,6 +147,13 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			CooldownSec:       cfg.CooldownSec,
 			LossCooldownSec:   cfg.LossCooldownSec,
 			DisableRegimeGate: cfg.DisableRegimeGate,
+		}), nil
+	case "us_session_track", "us_session", "us_equity_lead":
+		return NewUSSessionTrack(USSessionTrackConfig{
+			Qty:             cfg.Qty,
+			Leverage:        cfg.Leverage,
+			CooldownSec:     cfg.CooldownSec,
+			LossCooldownSec: cfg.LossCooldownSec,
 		}), nil
 	case "manual":
 		return Manual{}, nil
