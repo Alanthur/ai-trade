@@ -114,6 +114,9 @@ type App struct {
 	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track paper bias.
 	usLead *usstock.LeadPoller
 
+	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.
+	regime *strategy.RegimeEngine
+
 	// 5m (or configured) OHLC aggregation + optional JSON persist + PNG scheduler.
 	bars       *market.BarAggregator
 	klineStore *market.KlineStore
@@ -266,6 +269,7 @@ func New(opts Options) (*App, error) {
 	app.initSignals()
 	app.initCharts()
 	app.initUSEquityLead()
+	app.initRegime()
 	return app, nil
 }
 
@@ -378,6 +382,7 @@ func (a *App) initSignals() {
 }
 
 func (a *App) onSteeringDecision(d steering.Decision) {
+	a.applySteeringBiasToRegime(d)
 	for _, b := range a.books {
 		if pn, ok := b.strat.(*strategy.PolyNews); ok {
 			pn.SetDecision(d)
@@ -428,15 +433,25 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Signals.Polymarket.Enabled == nil || *a.cfg.Signals.Polymarket.Enabled,
 			a.cfg.Signals.Steering.PollIntervalSec)
 	}
-	if a.bars != nil && (a.cfg.Charts.ChartsEnabled() || a.opts.SmokeChart) {
-		fmt.Printf("charts=on interval=%s every=%s lookback=%d(retention) out=%s color=%s fire=boundary+1m windowed\n",
-			a.cfg.Charts.Interval, a.cfg.Charts.RenderEvery, a.cfg.Charts.Lookback,
-			resolvePath(a.cfg.Charts.OutputDir), a.cfg.Charts.ColorStyle)
+	if a.bars != nil {
+		if a.cfg.Charts.ChartsEnabled() || a.opts.SmokeChart {
+			fmt.Printf("charts=on interval=%s every=%s lookback=%d(retention) out=%s color=%s fire=boundary+1m windowed\n",
+				a.cfg.Charts.Interval, a.cfg.Charts.RenderEvery, a.cfg.Charts.Lookback,
+				resolvePath(a.cfg.Charts.OutputDir), a.cfg.Charts.ColorStyle)
+		} else {
+			fmt.Printf("charts=off (no PNG scheduler); 5m OHLC agg=on lookback=%d persist=%s (regime/strategies only)\n",
+				a.cfg.Charts.Lookback, resolvePath(a.cfg.Charts.PersistDir))
+		}
 	}
 	if a.usLead != nil {
 		fmt.Printf("us_equity=on provider=yahoo symbols=%s lookback=%dm thresh=%.0fbps poll=%ds (RTH America/New_York; no API key)\n",
 			strings.Join(a.cfg.USEquity.Symbols, ","),
 			a.cfg.USEquity.LookbackMin, a.cfg.USEquity.ReturnBPS, a.cfg.USEquity.PollSec)
+	}
+	if a.regime != nil && a.regime.Enabled() {
+		fmt.Printf("regime=on refresh=%ds flatten_on_flip=%v weights price=%.2f poly_news=%.2f (allowlists gate opens; mismatch logged)\n",
+			a.cfg.Regime.RefreshSec, a.cfg.Regime.FlattenOnFlip,
+			a.cfg.Regime.PriceWeight, a.cfg.Regime.PolyNewsWeight)
 	}
 
 	if a.opts.SmokeSignals {
@@ -494,6 +509,13 @@ func (a *App) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			a.usEquityLoop(ctx)
+		}()
+	}
+	if a.regime != nil && a.regime.Enabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.regimeLoop(ctx)
 		}()
 	}
 	if a.bars != nil && a.cfg.Charts.ChartsEnabled() && !a.opts.SmokeChart {
@@ -620,6 +642,9 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 				for _, b := range a.books {
 					b.engine.UpdateMark(m.Symbol, d)
 				}
+				if a.regime != nil {
+					a.regime.ObserveMark(m.Symbol, d.InexactFloat64())
+				}
 			}
 			n := a.markCount.Add(1)
 			if n <= 4 || n%100 == 0 {
@@ -719,6 +744,12 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
 		if !sig.ReduceOnly {
+			if ok, reg := a.regimeAllowsOpen(b.id, false); !ok {
+				a.log.Info(fmt.Sprintf("regime gate: strategy=%s regime=%s", b.id, reg.String()),
+					"strategy", b.id, "regime", reg.String(), "symbol", sig.Symbol, "side", sig.Side,
+					"reason", sig.Reason)
+				continue
+			}
 			if a.dailyLossPaused(b) {
 				a.log.Info("skip open: max daily loss pause",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,

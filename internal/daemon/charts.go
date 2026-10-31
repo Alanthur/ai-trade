@@ -195,9 +195,8 @@ func parseChartWindow(s string, every time.Duration, loc *time.Location) (start,
 
 func (a *App) initCharts() {
 	cc := a.cfg.Charts
-	if !cc.ChartsEnabled() && !a.opts.SmokeChart {
-		return
-	}
+	// Always keep in-memory 5m OHLC aggregation for regime (and optional JSONL persist).
+	// PNG scheduler/renderer is gated separately by ChartsEnabled() / chartLoop.
 	iv := parseChartsInterval(cc.Interval)
 	lookback := cc.Lookback
 	if lookback <= 0 {
@@ -212,7 +211,7 @@ func (a *App) initCharts() {
 	a.bars = market.NewBarAggregator(iv, lookback)
 	if cc.PersistDir != "" {
 		a.klineStore = market.NewKlineStore(resolvePath(cc.PersistDir), lookback)
-		// Reload persisted OHLC so charts survive restarts (jsonl, trimmed).
+		// Reload persisted OHLC so regime survives restarts (jsonl, trimmed).
 		for _, s := range a.cfg.Symbols {
 			sym := exchange.Symbol(s)
 			bars, err := a.klineStore.LoadSymbol(sym)
@@ -225,10 +224,17 @@ func (a *App) initCharts() {
 				a.log.Info("loaded persisted 5m ohlc", "symbol", sym, "bars", len(bars))
 			}
 		}
-		a.bars.OnClosed = func(b market.OHLCBar) {
+	}
+	a.bars.OnClosed = func(b market.OHLCBar) {
+		if a.klineStore != nil {
 			// Rewrite trimmed OHLC window only — never raw ticks/1m.
 			if err := a.klineStore.AppendClosed(b); err != nil {
 				a.log.Warn("persist 5m ohlc", "symbol", b.Symbol, "err", err)
+			}
+		}
+		if a.regime != nil {
+			if px := parseCloseFloat(b.Close); px > 0 {
+				a.regime.Observe5mClose(b.Symbol, px)
 			}
 		}
 	}

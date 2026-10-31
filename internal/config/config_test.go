@@ -84,11 +84,20 @@ func TestPaperPnLGateDefaults(t *testing.T) {
 
 func TestEnabledStrategiesSkipsDisabled(t *testing.T) {
 	cfg := Default()
-	got := EnabledStrategies(cfg)
-	for _, s := range got {
+	foundRSI := false
+	for _, s := range EnabledStrategies(cfg) {
 		if s.Name == "rsi_reversion" {
-			t.Fatal("rsi_reversion should be disabled by default")
+			foundRSI = true
 		}
+	}
+	if !foundRSI {
+		t.Fatal("rsi_reversion should be enabled by default (ranging-gated)")
+	}
+	if !cfg.Regime.RegimeEnabled() {
+		t.Fatal("regime gating should be enabled by default")
+	}
+	if cfg.Regime.RefreshSec != 60 {
+		t.Fatalf("regime refresh_sec=%d want 60", cfg.Regime.RefreshSec)
 	}
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.yaml")
@@ -107,7 +116,7 @@ strategies:
 	if err != nil {
 		t.Fatal(err)
 	}
-	got = EnabledStrategies(loaded)
+	got := EnabledStrategies(loaded)
 	if len(got) != 2 {
 		t.Fatalf("want 2 enabled, got %d %+v", len(got), got)
 	}

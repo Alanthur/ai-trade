@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.17.0-us-session-track"
+const Version = "0.18.0-regime-gating"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -30,6 +30,44 @@ type Root struct {
 	Charts ChartsConfig `yaml:"charts"`
 	// USEquity configures free public US index/ETF lead polling for us_session_track.
 	USEquity USEquityConfig `yaml:"us_equity"`
+	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
+	Regime RegimeGatingConfig `yaml:"regime"`
+}
+
+// RegimeGatingConfig is the central market-regime engine (default refresh 60s).
+// Price structure (EMA sep / ATR / BB width on marks or 5m closes) is blended with
+// Polymarket+news steering bias; weights are documented here and in default.yaml.
+type RegimeGatingConfig struct {
+	// Enabled: nil/true = gate opens by allowlist; false = legacy per-strategy dual-MA only.
+	Enabled *bool `yaml:"enabled"`
+	// RefreshSec recomputes regime every N seconds (default 60). Flips update allow/deny immediately.
+	RefreshSec int `yaml:"refresh_sec"`
+	// FlattenOnFlip: true = reduce-only close mismatched books on flip; false (default) = block new opens only.
+	FlattenOnFlip bool `yaml:"flatten_on_flip"`
+
+	// PriceWeight vs PolyNewsWeight: blend of structure vs foresight (default 0.70 / 0.30).
+	PriceWeight    float64 `yaml:"price_weight"`
+	PolyNewsWeight float64 `yaml:"poly_news_weight"`
+
+	FastWindow  int     `yaml:"fast_window"`
+	SlowWindow  int     `yaml:"slow_window"`
+	TrendSepBPS float64 `yaml:"trend_sep_bps"`
+	ChopSepBPS  float64 `yaml:"chop_sep_bps"`
+	ATRWindow   int     `yaml:"atr_window"`
+	ATRTrendMin float64 `yaml:"atr_trend_min"`
+	BBPeriod    int     `yaml:"bb_period"`
+	BBWidthChop float64 `yaml:"bb_width_chop"`
+
+	// Allow maps regime → strategy ids allowed to open. Empty list = deny all for that regime.
+	Allow map[string][]string `yaml:"allow"`
+}
+
+// RegimeEnabled reports whether central regime gating is on (default true).
+func (r RegimeGatingConfig) RegimeEnabled() bool {
+	if r.Enabled == nil {
+		return true
+	}
+	return *r.Enabled
 }
 
 // USEquityConfig is the Phase-1 US cash-session lead (signal only; still crypto paper).
@@ -301,10 +339,11 @@ type ChartsConfig struct {
 	ColorStyle string `yaml:"color_style"`
 }
 
-// ChartsEnabled returns whether chart rendering is on (default true).
+// ChartsEnabled returns whether PNG chart scheduling/rendering is on (default false).
+// 5m OHLC aggregation may still run for regime even when this is false.
 func (c ChartsConfig) ChartsEnabled() bool {
 	if c.Enabled == nil {
-		return true
+		return false
 	}
 	return *c.Enabled
 }
@@ -546,8 +585,8 @@ func Default() Root {
 			// Quant pack (open-source inspired). Sensible subset enabled by default;
 			// uncomment bollinger_bounce / supertrend in YAML to enable all six.
 			{
-				// Disabled by default after 10-31 fee bleed (−251 PnL / 195 fees). Keep YAML for re-enable.
-				Name: "rsi_reversion", Qty: "0.001", Leverage: 100, Enabled: boolPtr(false),
+				// Re-enabled 11-01: central regime gate only allows opens in ranging (not permanently killed).
+				Name: "rsi_reversion", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
 				RSIPeriod: 14, RSIOversold: 25, RSIOverbought: 75,
 				UseSlowMAFilter: true, SlowMAPeriod: 50,
 				CooldownSec: 300, LossCooldownSec: 600,
@@ -574,6 +613,37 @@ func Default() Root {
 		Signals:  defaultSignals(),
 		Charts:   defaultCharts(),
 		USEquity: defaultUSEquity(),
+		Regime:   defaultRegime(),
+	}
+}
+
+func defaultRegime() RegimeGatingConfig {
+	on := true
+	trendPack := []string{
+		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
+		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
+	}
+	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce"}
+	return RegimeGatingConfig{
+		Enabled:        &on,
+		RefreshSec:     60,
+		FlattenOnFlip:  false,
+		PriceWeight:    0.70,
+		PolyNewsWeight: 0.30,
+		FastWindow:     20,
+		SlowWindow:     60,
+		TrendSepBPS:    12,
+		ChopSepBPS:     3,
+		ATRWindow:      20,
+		ATRTrendMin:    0.0005,
+		BBPeriod:       20,
+		BBWidthChop:    0.008,
+		Allow: map[string][]string{
+			"trend_up":   append([]string(nil), trendPack...),
+			"trend_down": append([]string(nil), trendPack...),
+			"ranging":    append([]string(nil), rangePack...),
+			"unknown":    {},
+		},
 	}
 }
 
@@ -595,9 +665,9 @@ func defaultUSEquity() USEquityConfig {
 }
 
 func defaultCharts() ChartsConfig {
-	on := true
+	off := false
 	return ChartsConfig{
-		Enabled:     &on,
+		Enabled:     &off, // PNG scheduler off; 5m OHLC agg still used by regime
 		Interval:    "5m",
 		RenderEvery: "2h",
 		Lookback:    48,
@@ -804,6 +874,57 @@ func mergeRoot(base, overlay Root) Root {
 	out.Signals = mergeSignals(out.Signals, overlay.Signals)
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
+	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	return out
+}
+
+func mergeRegime(base, overlay RegimeGatingConfig) RegimeGatingConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.RefreshSec != 0 {
+		out.RefreshSec = overlay.RefreshSec
+	}
+	// FlattenOnFlip is bool; honor explicit true from overlay, and false when Enabled was set
+	// together with a full regime block. YAML false zero-value: only override when regime key present.
+	if overlay.Enabled != nil || overlay.RefreshSec != 0 || overlay.PriceWeight != 0 ||
+		overlay.PolyNewsWeight != 0 || overlay.Allow != nil || overlay.FlattenOnFlip {
+		out.FlattenOnFlip = overlay.FlattenOnFlip
+	}
+	if overlay.PriceWeight != 0 {
+		out.PriceWeight = overlay.PriceWeight
+	}
+	if overlay.PolyNewsWeight != 0 {
+		out.PolyNewsWeight = overlay.PolyNewsWeight
+	}
+	if overlay.FastWindow != 0 {
+		out.FastWindow = overlay.FastWindow
+	}
+	if overlay.SlowWindow != 0 {
+		out.SlowWindow = overlay.SlowWindow
+	}
+	if overlay.TrendSepBPS != 0 {
+		out.TrendSepBPS = overlay.TrendSepBPS
+	}
+	if overlay.ChopSepBPS != 0 {
+		out.ChopSepBPS = overlay.ChopSepBPS
+	}
+	if overlay.ATRWindow != 0 {
+		out.ATRWindow = overlay.ATRWindow
+	}
+	if overlay.ATRTrendMin != 0 {
+		out.ATRTrendMin = overlay.ATRTrendMin
+	}
+	if overlay.BBPeriod != 0 {
+		out.BBPeriod = overlay.BBPeriod
+	}
+	if overlay.BBWidthChop != 0 {
+		out.BBWidthChop = overlay.BBWidthChop
+	}
+	if overlay.Allow != nil {
+		out.Allow = overlay.Allow
+	}
 	return out
 }
 
@@ -1040,6 +1161,56 @@ func applyDefaults(cfg *Root) {
 	applySignalsDefaults(&cfg.Signals)
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
+	applyRegimeDefaults(&cfg.Regime)
+}
+
+func applyRegimeDefaults(r *RegimeGatingConfig) {
+	def := defaultRegime()
+	if r.Enabled == nil {
+		r.Enabled = def.Enabled
+	}
+	if r.RefreshSec <= 0 {
+		r.RefreshSec = def.RefreshSec
+	}
+	if r.PriceWeight <= 0 {
+		r.PriceWeight = def.PriceWeight
+	}
+	if r.PolyNewsWeight <= 0 {
+		r.PolyNewsWeight = def.PolyNewsWeight
+	}
+	if r.FastWindow <= 0 {
+		r.FastWindow = def.FastWindow
+	}
+	if r.SlowWindow <= 0 {
+		r.SlowWindow = def.SlowWindow
+	}
+	if r.TrendSepBPS <= 0 {
+		r.TrendSepBPS = def.TrendSepBPS
+	}
+	if r.ChopSepBPS <= 0 {
+		r.ChopSepBPS = def.ChopSepBPS
+	}
+	if r.ATRWindow <= 0 {
+		r.ATRWindow = def.ATRWindow
+	}
+	if r.ATRTrendMin <= 0 {
+		r.ATRTrendMin = def.ATRTrendMin
+	}
+	if r.BBPeriod <= 0 {
+		r.BBPeriod = def.BBPeriod
+	}
+	if r.BBWidthChop <= 0 {
+		r.BBWidthChop = def.BBWidthChop
+	}
+	if r.Allow == nil {
+		r.Allow = def.Allow
+	} else {
+		for k, v := range def.Allow {
+			if _, ok := r.Allow[k]; !ok {
+				r.Allow[k] = append([]string(nil), v...)
+			}
+		}
+	}
 }
 
 func applyUSEquityDefaults(u *USEquityConfig) {

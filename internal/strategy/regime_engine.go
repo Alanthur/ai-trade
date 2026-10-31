@@ -1,0 +1,629 @@
+package strategy
+
+import (
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"ai-trade/internal/exchange"
+	"ai-trade/internal/strategy/steering"
+)
+
+// MarketRegime is the central paper-book regime used for strategy allowlists.
+// Distinct from the dual-MA Regime (trend/chop) still used as a per-strategy soft gate.
+type MarketRegime int
+
+const (
+	MarketUnknown MarketRegime = iota
+	MarketTrendUp
+	MarketTrendDown
+	MarketRanging
+)
+
+func (r MarketRegime) String() string {
+	switch r {
+	case MarketTrendUp:
+		return "trend_up"
+	case MarketTrendDown:
+		return "trend_down"
+	case MarketRanging:
+		return "ranging"
+	default:
+		return "unknown"
+	}
+}
+
+// ParseMarketRegime maps YAML / log tokens to MarketRegime.
+func ParseMarketRegime(s string) MarketRegime {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "trend_up", "trend-up", "up":
+		return MarketTrendUp
+	case "trend_down", "trend-down", "down":
+		return MarketTrendDown
+	case "ranging", "range", "chop", "mean_revert", "mean-reversion":
+		return MarketRanging
+	case "trend": // directional but unsigned → treat as unknown for allowlist keying
+		return MarketUnknown
+	default:
+		return MarketUnknown
+	}
+}
+
+// EngineConfig tunes the central regime classifier + allowlists.
+type EngineConfig struct {
+	Enabled bool
+	// RefreshSec is the recompute interval (default 60). Flip updates allow/deny immediately after refresh.
+	RefreshSec int
+	// FlattenOnFlip: when true, mismatched open positions are reduce-only closed on flip.
+	// Prefer false: block new opens; exits via existing stops/TP.
+	FlattenOnFlip bool
+
+	// Blend weights (documented in YAML). Price structure vs Polymarket/news foresight.
+	PriceWeight    float64 // default 0.70
+	PolyNewsWeight float64 // default 0.30
+
+	// Dual-MA / ATR / BB structure on mark (or 5m close) samples.
+	FastWindow  int
+	SlowWindow  int
+	TrendSepBPS float64
+	ChopSepBPS  float64
+	ATRWindow   int
+	ATRTrendMin float64
+	BBPeriod    int
+	// BBWidthChop: bandwidth below this → favor ranging (default 0.008 = 0.8%).
+	BBWidthChop float64
+
+	// Allow maps regime string → strategy name allowlist.
+	// Missing / empty list → deny all opens for that regime (safe default for unknown).
+	Allow map[string][]string
+}
+
+// DefaultEngineConfig returns paper defaults (60s refresh, block-new-opens, documented weights).
+func DefaultEngineConfig() EngineConfig {
+	trendPack := []string{
+		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
+		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
+	}
+	rangePack := []string{
+		"mean_reversion", "rsi_reversion", "bollinger_bounce",
+	}
+	return EngineConfig{
+		Enabled:        true,
+		RefreshSec:     60,
+		FlattenOnFlip:  false,
+		PriceWeight:    0.70,
+		PolyNewsWeight: 0.30,
+		FastWindow:     20,
+		SlowWindow:     60,
+		TrendSepBPS:    12,
+		ChopSepBPS:     3,
+		ATRWindow:      20,
+		ATRTrendMin:    0.0005,
+		BBPeriod:       20,
+		BBWidthChop:    0.008,
+		Allow: map[string][]string{
+			"trend_up":   append([]string(nil), trendPack...),
+			"trend_down": append([]string(nil), trendPack...),
+			"ranging":    append([]string(nil), rangePack...),
+			"unknown":    {}, // warm-up / ambiguous: block new opens
+		},
+	}
+}
+
+func (c EngineConfig) withDefaults() EngineConfig {
+	d := DefaultEngineConfig()
+	if c.RefreshSec <= 0 {
+		c.RefreshSec = d.RefreshSec
+	}
+	if c.PriceWeight < 0 {
+		c.PriceWeight = d.PriceWeight
+	}
+	if c.PolyNewsWeight < 0 {
+		c.PolyNewsWeight = d.PolyNewsWeight
+	}
+	if c.PriceWeight == 0 && c.PolyNewsWeight == 0 {
+		c.PriceWeight = d.PriceWeight
+		c.PolyNewsWeight = d.PolyNewsWeight
+	}
+	// Normalize weights to sum ≈ 1 when both set.
+	sum := c.PriceWeight + c.PolyNewsWeight
+	if sum > 0 && (c.PriceWeight > 0 || c.PolyNewsWeight > 0) {
+		c.PriceWeight /= sum
+		c.PolyNewsWeight /= sum
+	}
+	if c.FastWindow <= 1 {
+		c.FastWindow = d.FastWindow
+	}
+	if c.SlowWindow <= c.FastWindow {
+		c.SlowWindow = c.FastWindow + 20
+	}
+	if c.TrendSepBPS <= 0 {
+		c.TrendSepBPS = d.TrendSepBPS
+	}
+	if c.ChopSepBPS <= 0 {
+		c.ChopSepBPS = d.ChopSepBPS
+	}
+	if c.ChopSepBPS >= c.TrendSepBPS {
+		c.ChopSepBPS = c.TrendSepBPS * 0.5
+	}
+	if c.ATRWindow < 0 {
+		c.ATRWindow = 0
+	}
+	if c.ATRWindow == 0 {
+		c.ATRWindow = d.ATRWindow
+	}
+	if c.ATRTrendMin <= 0 {
+		c.ATRTrendMin = d.ATRTrendMin
+	}
+	if c.BBPeriod <= 1 {
+		c.BBPeriod = d.BBPeriod
+	}
+	if c.BBWidthChop <= 0 {
+		c.BBWidthChop = d.BBWidthChop
+	}
+	if c.Allow == nil {
+		c.Allow = d.Allow
+	} else {
+		// Fill missing keys from defaults so partial YAML still works.
+		for k, v := range d.Allow {
+			if _, ok := c.Allow[k]; !ok {
+				c.Allow[k] = append([]string(nil), v...)
+			}
+		}
+	}
+	return c
+}
+
+// BiasInput is the Polymarket/news foresight lean folded into regime blend.
+type BiasInput struct {
+	Bias       steering.Bias
+	Aligned    bool
+	Conflict   bool
+	NewsScore  float64
+	PolyYesAvg float64
+}
+
+// Snapshot is one refresh result (logged every cycle; Flipped highlights transitions).
+type Snapshot struct {
+	At          time.Time
+	Regime      MarketRegime
+	PriceRegime MarketRegime
+	Score       float64
+	Bias        steering.Bias
+	Allowed     []string
+	Reasons     []string
+	Flipped     bool
+	Prev        MarketRegime
+	Primary     exchange.Symbol
+}
+
+// RegimeEngine is the central classifier: mark/5m structure + poly/news blend → allowlists.
+type RegimeEngine struct {
+	cfg EngineConfig
+
+	mu       sync.Mutex
+	marks    map[exchange.Symbol][]float64
+	closes5m map[exchange.Symbol][]float64
+	bias     BiasInput
+	primary  exchange.Symbol
+	last     Snapshot
+	have     bool
+}
+
+// NewRegimeEngine constructs a central engine (nil-safe when disabled).
+func NewRegimeEngine(cfg EngineConfig, primary exchange.Symbol) *RegimeEngine {
+	cfg = cfg.withDefaults()
+	if primary == "" {
+		primary = "BTCUSDT"
+	}
+	return &RegimeEngine{
+		cfg:      cfg,
+		marks:    make(map[exchange.Symbol][]float64),
+		closes5m: make(map[exchange.Symbol][]float64),
+		primary:  primary,
+		bias:     BiasInput{Bias: steering.BiasNeutral},
+		last: Snapshot{
+			Regime:  MarketUnknown,
+			Allowed: allowList(cfg, MarketUnknown),
+			Primary: primary,
+		},
+	}
+}
+
+// Enabled reports whether gating is active.
+func (e *RegimeEngine) Enabled() bool {
+	return e != nil && e.cfg.Enabled
+}
+
+// RefreshInterval returns the recompute cadence.
+func (e *RegimeEngine) RefreshInterval() time.Duration {
+	if e == nil {
+		return time.Minute
+	}
+	sec := e.cfg.RefreshSec
+	if sec <= 0 {
+		sec = 60
+	}
+	return time.Duration(sec) * time.Second
+}
+
+// FlattenOnFlip reports whether mismatched positions should be flattened on regime change.
+func (e *RegimeEngine) FlattenOnFlip() bool {
+	return e != nil && e.cfg.FlattenOnFlip
+}
+
+// ObserveMark appends a mark sample (called continuously; classification runs on Refresh).
+func (e *RegimeEngine) ObserveMark(symbol exchange.Symbol, px float64) {
+	if e == nil || !e.cfg.Enabled || px <= 0 || symbol == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	hist := append(e.marks[symbol], px)
+	capN := e.cfg.SlowWindow * 4
+	if len(hist) > capN {
+		hist = hist[len(hist)-capN:]
+	}
+	e.marks[symbol] = hist
+}
+
+// Observe5mClose appends a sealed 5m close for BB/EMA structure (optional foresight layer).
+func (e *RegimeEngine) Observe5mClose(symbol exchange.Symbol, closePx float64) {
+	if e == nil || !e.cfg.Enabled || closePx <= 0 || symbol == "" {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	hist := append(e.closes5m[symbol], closePx)
+	capN := e.cfg.SlowWindow * 3
+	if len(hist) > capN {
+		hist = hist[len(hist)-capN:]
+	}
+	e.closes5m[symbol] = hist
+}
+
+// SetBias stores the latest Polymarket/news steering lean (applied on next Refresh).
+func (e *RegimeEngine) SetBias(b BiasInput) {
+	if e == nil || !e.cfg.Enabled {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b.Bias == "" {
+		b.Bias = steering.BiasNeutral
+	}
+	e.bias = b
+}
+
+// Latest returns the last Snapshot (ok=false before first Refresh).
+func (e *RegimeEngine) Latest() (Snapshot, bool) {
+	if e == nil {
+		return Snapshot{}, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.last, e.have
+}
+
+// CurrentRegime returns the last classified regime (Unknown if never refreshed).
+func (e *RegimeEngine) CurrentRegime() MarketRegime {
+	snap, ok := e.Latest()
+	if !ok {
+		return MarketUnknown
+	}
+	return snap.Regime
+}
+
+// AllowOpen reports whether strategy id may open in the current regime.
+// When engine disabled → always allow. Unknown warm-up uses allow["unknown"].
+func (e *RegimeEngine) AllowOpen(strategyID string) (ok bool, regime MarketRegime) {
+	if e == nil || !e.cfg.Enabled {
+		return true, MarketUnknown
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	reg := e.last.Regime
+	if !e.have {
+		reg = MarketUnknown
+	}
+	return allowedLocked(e.cfg, reg, strategyID), reg
+}
+
+// ActiveStrategies returns a stable sorted allowlist for the current regime.
+func (e *RegimeEngine) ActiveStrategies() []string {
+	if e == nil || !e.cfg.Enabled {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := append([]string(nil), e.last.Allowed...)
+	sort.Strings(out)
+	return out
+}
+
+// Refresh recomputes regime from price structure + poly/news bias and updates allowlists immediately.
+func (e *RegimeEngine) Refresh(now time.Time) Snapshot {
+	if e == nil {
+		return Snapshot{}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	cfg := e.cfg
+	primary := e.primary
+	hist := e.marks[primary]
+	// Prefer 5m closes when BB-warm (chart lookback may be < SlowWindow, e.g. 48 < 60).
+	use5m := false
+	if closes := e.closes5m[primary]; len(closes) >= cfg.BBPeriod {
+		if len(closes) >= cfg.SlowWindow || len(closes) >= len(hist) {
+			hist = closes
+			use5m = true
+		}
+	}
+
+	priceReg, priceScore, priceReasons := classifyPrice(hist, cfg)
+	bias := e.bias
+	biasScore, biasReasons := biasScoreOf(bias)
+	score := cfg.PriceWeight*priceScore + cfg.PolyNewsWeight*biasScore
+
+	reg := blendRegime(priceReg, score, cfg, bias)
+	reasons := append([]string{}, priceReasons...)
+	reasons = append(reasons, biasReasons...)
+	if use5m {
+		reasons = append(reasons, "structure=5m")
+	} else {
+		reasons = append(reasons, "structure=marks")
+	}
+	reasons = append(reasons, fmt.Sprintf("weights price=%.2f poly_news=%.2f score=%.3f",
+		cfg.PriceWeight, cfg.PolyNewsWeight, score))
+
+	prev := e.last.Regime
+	flipped := e.have && prev != reg
+	allowed := allowList(cfg, reg)
+	snap := Snapshot{
+		At:          now,
+		Regime:      reg,
+		PriceRegime: priceReg,
+		Score:       score,
+		Bias:        bias.Bias,
+		Allowed:     allowed,
+		Reasons:     reasons,
+		Flipped:     flipped,
+		Prev:        prev,
+		Primary:     primary,
+	}
+	e.last = snap
+	e.have = true
+	return snap
+}
+
+func classifyPrice(hist []float64, cfg EngineConfig) (MarketRegime, float64, []string) {
+	reasons := []string{}
+	fastN := cfg.FastWindow
+	slowN := cfg.SlowWindow
+	minNeed := cfg.BBPeriod
+	if minNeed < fastN*2 {
+		minNeed = fastN * 2
+	}
+	if len(hist) < minNeed {
+		reasons = append(reasons, fmt.Sprintf("warmup samples=%d need=%d", len(hist), minNeed))
+		return MarketUnknown, 0, reasons
+	}
+	// Degrade slow window when chart lookback < configured SlowWindow (still keep fast < slow).
+	if len(hist) < slowN {
+		slowN = len(hist)
+		if fastN >= slowN {
+			fastN = slowN / 3
+			if fastN < 3 {
+				fastN = 3
+			}
+		}
+		reasons = append(reasons, fmt.Sprintf("degraded windows fast=%d slow=%d", fastN, slowN))
+	}
+	fast := sma(hist, fastN)
+	slow := sma(hist, slowN)
+	mid := (fast + slow) / 2
+	if mid <= 0 {
+		return MarketUnknown, 0, []string{"mid<=0"}
+	}
+	sepBPS := (fast - slow) / mid * 10000 // signed
+	absSep := math.Abs(sepBPS)
+	px := hist[len(hist)-1]
+	pxVsSlowBPS := 0.0
+	if slow > 0 {
+		pxVsSlowBPS = (px - slow) / slow * 10000
+	}
+
+	atrBoost := false
+	atrN := cfg.ATRWindow
+	if atrN > len(hist)-1 {
+		atrN = len(hist) - 1
+	}
+	if atrN >= 2 && len(hist) >= atrN+1 {
+		atr := atrFrac(hist, atrN)
+		if atr >= cfg.ATRTrendMin {
+			atrBoost = true
+		}
+		reasons = append(reasons, fmt.Sprintf("atr=%.5f", atr))
+	}
+
+	bbWidth := 0.0
+	bbN := cfg.BBPeriod
+	if bbN > len(hist) {
+		bbN = len(hist)
+	}
+	if bbN >= 2 {
+		_, _, _, bw := bollingerLast(hist, bbN, 2)
+		bbWidth = bw
+		reasons = append(reasons, fmt.Sprintf("bb_width=%.4f", bbWidth))
+	}
+
+	reasons = append(reasons, fmt.Sprintf("ema_sep_bps=%+.1f px_vs_slow=%+.1f", sepBPS, pxVsSlowBPS))
+
+	// Narrow BB → ranging bias even if mild sep.
+	if bbWidth > 0 && bbWidth <= cfg.BBWidthChop && absSep < cfg.TrendSepBPS {
+		reasons = append(reasons, "bb narrow → ranging")
+		return MarketRanging, clampScore(sepBPS/cfg.TrendSepBPS*0.3), reasons
+	}
+
+	strongTrend := absSep >= cfg.TrendSepBPS || math.Abs(pxVsSlowBPS) >= cfg.TrendSepBPS*1.5
+	if strongTrend || (absSep >= cfg.ChopSepBPS && atrBoost) {
+		if sepBPS >= 0 && pxVsSlowBPS >= 0 {
+			reasons = append(reasons, "price trend_up")
+			return MarketTrendUp, clampScore(1.0 + absSep/cfg.TrendSepBPS*0.25), reasons
+		}
+		if sepBPS <= 0 && pxVsSlowBPS <= 0 {
+			reasons = append(reasons, "price trend_down")
+			return MarketTrendDown, clampScore(-1.0 - absSep/cfg.TrendSepBPS*0.25), reasons
+		}
+		// Mixed sign: direction from larger signal.
+		if sepBPS+pxVsSlowBPS >= 0 {
+			reasons = append(reasons, "price trend_up (mixed)")
+			return MarketTrendUp, clampScore(0.8), reasons
+		}
+		reasons = append(reasons, "price trend_down (mixed)")
+		return MarketTrendDown, clampScore(-0.8), reasons
+	}
+	if absSep <= cfg.ChopSepBPS && math.Abs(pxVsSlowBPS) <= cfg.ChopSepBPS*1.25 {
+		reasons = append(reasons, "price ranging")
+		return MarketRanging, clampScore(sepBPS / math.Max(cfg.TrendSepBPS, 1) * 0.2), reasons
+	}
+	// Dead zone → ranging (prefer fee-safe mean-revert family over wrong-way trend).
+	reasons = append(reasons, "price dead-zone → ranging")
+	return MarketRanging, clampScore(sepBPS / math.Max(cfg.TrendSepBPS, 1) * 0.4), reasons
+}
+
+func biasScoreOf(b BiasInput) (float64, []string) {
+	reasons := []string{}
+	if b.Conflict {
+		reasons = append(reasons, "poly/news conflict → ranging pull")
+		return 0, reasons
+	}
+	switch b.Bias {
+	case steering.BiasLong:
+		s := 0.7
+		if b.Aligned {
+			s = 1.0
+			reasons = append(reasons, "poly/news aligned long")
+		} else {
+			reasons = append(reasons, "poly/news lean long")
+		}
+		if b.NewsScore != 0 {
+			s += math.Min(math.Abs(b.NewsScore), 1) * 0.15
+		}
+		if b.PolyYesAvg > 0.5 {
+			s += (b.PolyYesAvg - 0.5) * 0.4
+		}
+		return clampScore(s), reasons
+	case steering.BiasShort:
+		s := -0.7
+		if b.Aligned {
+			s = -1.0
+			reasons = append(reasons, "poly/news aligned short")
+		} else {
+			reasons = append(reasons, "poly/news lean short")
+		}
+		if b.NewsScore != 0 {
+			s -= math.Min(math.Abs(b.NewsScore), 1) * 0.15
+		}
+		if b.PolyYesAvg > 0 && b.PolyYesAvg < 0.5 {
+			s -= (0.5 - b.PolyYesAvg) * 0.4
+		}
+		return clampScore(s), reasons
+	default:
+		reasons = append(reasons, "poly/news neutral → ranging pull")
+		return 0, reasons
+	}
+}
+
+func blendRegime(priceReg MarketRegime, score float64, cfg EngineConfig, bias BiasInput) MarketRegime {
+	if priceReg == MarketUnknown {
+		// Not warm: only promote to trend if poly/news strongly aligned; else stay unknown.
+		if bias.Aligned && !bias.Conflict {
+			if bias.Bias == steering.BiasLong && score >= 0.55 {
+				return MarketTrendUp
+			}
+			if bias.Bias == steering.BiasShort && score <= -0.55 {
+				return MarketTrendDown
+			}
+		}
+		return MarketUnknown
+	}
+	// Strong conflict / flat external → prefer ranging when price not strongly trending.
+	if bias.Conflict || bias.Bias == steering.BiasNeutral || bias.Bias == "" {
+		if priceReg == MarketRanging {
+			return MarketRanging
+		}
+		// Price trend still wins when |score| high from price weight.
+		if math.Abs(score) >= 0.55 {
+			if score > 0 {
+				return MarketTrendUp
+			}
+			return MarketTrendDown
+		}
+		return MarketRanging
+	}
+	// Directional external: reinforce or override mild ranging.
+	if score >= 0.35 {
+		return MarketTrendUp
+	}
+	if score <= -0.35 {
+		return MarketTrendDown
+	}
+	if priceReg == MarketRanging {
+		return MarketRanging
+	}
+	// Mild score but price already directional.
+	return priceReg
+}
+
+func allowList(cfg EngineConfig, reg MarketRegime) []string {
+	key := reg.String()
+	raw := cfg.Allow[key]
+	out := make([]string, 0, len(raw))
+	seen := map[string]bool{}
+	for _, n := range raw {
+		n = strings.ToLower(strings.TrimSpace(n))
+		if n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func allowedLocked(cfg EngineConfig, reg MarketRegime, strategyID string) bool {
+	id := strings.ToLower(strings.TrimSpace(strategyID))
+	for _, n := range allowList(cfg, reg) {
+		if n == id {
+			return true
+		}
+	}
+	return false
+}
+
+func clampScore(x float64) float64 {
+	if x > 1.5 {
+		return 1.5
+	}
+	if x < -1.5 {
+		return -1.5
+	}
+	return x
+}
+
+// FormatAllowed joins allowlist for logs.
+func FormatAllowed(ids []string) string {
+	if len(ids) == 0 {
+		return "(none)"
+	}
+	return strings.Join(ids, ",")
+}
