@@ -140,3 +140,76 @@ func TestComputePoolFallsBackToAllLatestBooks(t *testing.T) {
 		t.Fatalf("opens: %+v", m.OpenPositions)
 	}
 }
+
+func TestComputePoolCarriesIdleBooksWithoutDaySnapshot(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	day := time.Date(2026, 11, 2, 12, 0, 0, 0, loc)
+
+	// Reproduces 2026-11-02 undercount: only some books wrote equity that day;
+	// idle books must still enter the pool via prior JSONL / latest_equity.
+	eq := []paper.EquityRecord{
+		{
+			StrategyID: "ma_crossover",
+			Snapshot:   paper.Snapshot{Equity: "500", Balance: "500", InitialEquity: "500"},
+			RecordedAt: time.Date(2026, 11, 1, 3, 0, 0, 0, loc),
+		},
+		{
+			StrategyID: "rsi_reversion",
+			Snapshot:   paper.Snapshot{Equity: "473.81140414", Balance: "473.81140414", InitialEquity: "500"},
+			RecordedAt: time.Date(2026, 11, 1, 10, 4, 0, 0, loc),
+		},
+		{
+			StrategyID: "mean_reversion",
+			Snapshot:   paper.Snapshot{Equity: "479.44631018", Balance: "479.44631018", InitialEquity: "500"},
+			RecordedAt: time.Date(2026, 11, 1, 23, 0, 0, 0, loc),
+		},
+		{
+			StrategyID: "donchian_breakout",
+			Snapshot:   paper.Snapshot{Equity: "414.74377753", Balance: "414.74377753"},
+			RecordedAt: time.Date(2026, 11, 2, 23, 58, 0, 0, loc),
+		},
+		{
+			StrategyID: "mean_reversion",
+			Snapshot:   paper.Snapshot{Equity: "458.48149186", Balance: "458.48149186"},
+			RecordedAt: time.Date(2026, 11, 2, 6, 21, 0, 0, loc),
+		},
+		// Post-window row must NOT replace 11-02 EOD for mean_reversion when re-running later.
+		{
+			StrategyID: "mean_reversion",
+			Snapshot:   paper.Snapshot{Equity: "435.87557493", Balance: "435.87557493"},
+			RecordedAt: time.Date(2026, 11, 3, 0, 11, 0, 0, loc),
+		},
+	}
+	books := []paper.BookLatest{
+		{StrategyID: "poly_news", Snapshot: paper.Snapshot{
+			Equity: "500", Balance: "500", InitialEquity: "500",
+			UpdatedAt: time.Date(2026, 11, 1, 3, 0, 0, 0, loc),
+		}},
+		{StrategyID: "ema_cross", Snapshot: paper.Snapshot{
+			Equity: "500", Balance: "500", InitialEquity: "500",
+			UpdatedAt: time.Date(2026, 11, 1, 3, 0, 0, 0, loc),
+		}},
+		// Stale-after-window latest: ignored for EOD; in-window JSONL (458.48) wins.
+		{StrategyID: "mean_reversion", Snapshot: paper.Snapshot{
+			Equity: "435.87557493", Balance: "435.87557493", InitialEquity: "500",
+			UpdatedAt: time.Date(2026, 11, 3, 0, 11, 0, 0, loc),
+		}},
+	}
+
+	m := Compute(Input{Equity: eq, LatestBooks: books, Date: day, Loc: loc})
+	// 500 + 473.81140414 + 414.74377753 + 458.48149186 + 500 + 500 = 2847.03667353
+	if m.EndEquity != "2847.03667353" {
+		t.Fatalf("pool end_equity=%s want 2847.03667353 (idle carried)", m.EndEquity)
+	}
+	if m.CarriedBookCount != 4 { // ma, rsi, poly, ema
+		t.Fatalf("carried_book_count=%d want 4: %+v", m.CarriedBookCount, m.ByStrategyEnd)
+	}
+	if len(m.ByStrategyEnd) != 6 {
+		t.Fatalf("by_strategy_end=%d want 6: %+v", len(m.ByStrategyEnd), m.ByStrategyEnd)
+	}
+	// Start = idle priors + mean_reversion prior (not first intraday partial pool).
+	// 500 + 473.81140414 + 479.44631018 + 500 + 500 = 2453.25771432
+	if m.StartEquity != "2453.25771432" {
+		t.Fatalf("start_equity=%s want 2453.25771432", m.StartEquity)
+	}
+}

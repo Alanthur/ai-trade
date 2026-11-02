@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.2-pool-review-min-move"
+const Version = "0.19.3-pool-equity-carry"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

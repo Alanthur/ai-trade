@@ -24,11 +24,11 @@ const MetricDefinitions = `
 | 已实现 PnL | 当日所有 reduce/close 的 realized_pnl 之和（已扣该笔平仓手续费） |
 | 手续费合计 | 当日全部成交 fee 之和 |
 | 滑点成本合计 | 当日全部成交 slippage 字段之和 |
-| 最大回撤 (日内) | **池**权益曲线（各策略末知权益之和随时间推进）相对当日池峰值的最大回撤百分比 |
-| 池期末权益 | 各策略当日最后一条权益快照 equity **求和**（不是单本 500）；无当日快照时对各策略 latest_equity 求和 |
-| 开仓快照 | 遍历**全部**策略账本期末/latest 持仓（含跨日仓），不是只看最后写入的那一本 |
+| 最大回撤 (日内) | **池**权益曲线（各策略末知权益之和随时间推进，含无当日快照的结转本）相对当日池峰值的最大回撤百分比 |
+| 池日初 / 池期末权益 | 遍历**全部**活跃策略账本求和（不是只加有当日快照的本）。某本无当日 equity 时，结转日末前最新快照（equity.jsonl ≤ 日切，或 latest_equity.json / initial_equity） |
+| 开仓快照 | 遍历**全部**策略账本期末/结转持仓（含跨日仓与空闲本），不是只看当日有快照的本 |
 | 按策略 (by_strategy) | 按 fill.strategy_id 拆分的成交/胜率/已实现 PnL/手续费，便于同日对比 |
-| 策略期末附录 | 各策略单独期末权益/余额/未实现（附录；主表用池合计） |
+| 策略期末附录 | 各策略单独期末权益/余额/未实现；carried_equity=true 表示该日本无新快照、使用结转权益（附录；主表用池合计） |
 
 说明：高胜率低盈亏比仍可能亏钱；费用与滑点已计入 realized。**不要把胜率当作「准确率 ≥ 90%」**。
 一期「高频纸交易」= 短持仓 WS mark/aggTrade/1m 模拟，**不是**交易所托管级超低延迟 HFT。
@@ -63,6 +63,9 @@ type StrategyBookEnd struct {
 	EndBalance    string `json:"end_balance"`
 	EndUnrealized string `json:"end_unrealized_pnl"`
 	OpenCount     int    `json:"open_position_count"`
+	// CarriedEquity is true when the book had no in-window equity snapshot and the
+	// pool used the latest equity at or before day end (or latest_equity / initial).
+	CarriedEquity bool `json:"carried_equity,omitempty"`
 }
 
 // DailyMetrics is the Phase-1 end-of-day aggregate.
@@ -92,10 +95,12 @@ type DailyMetrics struct {
 	PeakEquityDay    string               `json:"peak_equity_day,omitempty"`
 	BySymbol         []SymbolPnL          `json:"by_symbol"`
 	ByStrategy       []StrategyPnL        `json:"by_strategy,omitempty"`
-	// ByStrategyEnd lists each book's end equity (appendix).
+	// ByStrategyEnd lists each book's end equity (appendix; includes carried idle books).
 	ByStrategyEnd    []StrategyBookEnd    `json:"by_strategy_end,omitempty"`
 	OpenPositions    []paper.PositionView `json:"open_positions"`
 	EquityPoints     int                  `json:"equity_snapshot_count"`
+	// CarriedBookCount is how many active books contributed via carried (non-day) equity.
+	CarriedBookCount int                  `json:"carried_book_count,omitempty"`
 	AccuracyClaim    string               `json:"accuracy_claim"` // always an honest disclaimer
 }
 
@@ -340,48 +345,141 @@ type bookSnap struct {
 	seen      bool
 }
 
+func cloneBookSnap(b *bookSnap) *bookSnap {
+	if b == nil {
+		return nil
+	}
+	out := *b
+	if b.positions != nil {
+		out.positions = append([]paper.PositionView(nil), b.positions...)
+	}
+	return &out
+}
+
+func bookSnapFromSnapshot(s paper.Snapshot) *bookSnap {
+	return &bookSnap{
+		equity:    parseDec(s.Equity),
+		balance:   parseDec(s.Balance),
+		unreal:    parseDec(s.UnrealizedPnL),
+		positions: s.Positions,
+		seen:      true,
+	}
+}
+
+func bookSnapInitial(s paper.Snapshot) *bookSnap {
+	ie := parseDec(s.InitialEquity)
+	if ie.IsZero() {
+		return nil
+	}
+	return &bookSnap{equity: ie, balance: ie, seen: true}
+}
+
+func equityRecordTime(e paper.EquityRecord) time.Time {
+	t := e.RecordedAt
+	if t.IsZero() {
+		t = e.UpdatedAt
+	}
+	return t
+}
+
 func applyPoolEquity(m *DailyMetrics, in Input, start, end time.Time) {
 	type timedEq struct {
 		t   time.Time
 		sid string
 		rec paper.EquityRecord
 	}
+
+	// seedStart / seedEnd: latest known equity per book strictly before start / end.
+	// Idle books often have no in-window JSONL rows; pool totals must still include them.
+	seedStart := map[string]*bookSnap{}
+	seedStartT := map[string]time.Time{}
+	seedEnd := map[string]*bookSnap{}
+	seedEndT := map[string]time.Time{}
 	var dayEq []timedEq
+
 	for _, e := range in.Equity {
-		t := e.RecordedAt
+		t := equityRecordTime(e)
 		if t.IsZero() {
-			t = e.UpdatedAt
-		}
-		if t.IsZero() || t.Before(start) || !t.Before(end) {
 			continue
 		}
-		dayEq = append(dayEq, timedEq{t: t, sid: bookKey(e.StrategyID), rec: e})
+		sid := bookKey(e.StrategyID)
+		if !t.Before(start) && t.Before(end) {
+			dayEq = append(dayEq, timedEq{t: t, sid: sid, rec: e})
+		}
+		if t.Before(start) {
+			if pt, ok := seedStartT[sid]; !ok || t.After(pt) {
+				seedStart[sid] = bookSnapFromSnapshot(e.Snapshot)
+				seedStartT[sid] = t
+			}
+		}
+		if t.Before(end) {
+			if pt, ok := seedEndT[sid]; !ok || t.After(pt) {
+				seedEnd[sid] = bookSnapFromSnapshot(e.Snapshot)
+				seedEndT[sid] = t
+			}
+		}
 	}
 	m.EquityPoints = len(dayEq)
+
+	for _, bk := range in.LatestBooks {
+		sid := bookKey(bk.StrategyID)
+		ut := bk.UpdatedAt
+		if _, ok := seedEnd[sid]; !ok {
+			switch {
+			case ut.IsZero() || ut.Before(end):
+				seedEnd[sid] = bookSnapFromSnapshot(bk.Snapshot)
+				if !ut.IsZero() {
+					seedEndT[sid] = ut
+				}
+			default:
+				// latest_equity is after the review window (e.g. re-run next day);
+				// fall back to initial_equity so idle/never-snapshotted books still count.
+				if b := bookSnapInitial(bk.Snapshot); b != nil {
+					seedEnd[sid] = b
+				}
+			}
+		}
+		if _, ok := seedStart[sid]; !ok {
+			switch {
+			case ut.IsZero() || ut.Before(start):
+				seedStart[sid] = bookSnapFromSnapshot(bk.Snapshot)
+			default:
+				if b := bookSnapInitial(bk.Snapshot); b != nil {
+					seedStart[sid] = b
+				}
+			}
+		}
+	}
+
+	last := map[string]*bookSnap{}
+	carried := map[string]bool{}
+	for sid, b := range seedStart {
+		last[sid] = cloneBookSnap(b)
+		carried[sid] = true
+	}
+
+	sumPool := func() (eq, bal, unreal decimal.Decimal) {
+		for _, b := range last {
+			if b == nil || !b.seen {
+				continue
+			}
+			eq = eq.Add(b.equity)
+			bal = bal.Add(b.balance)
+			unreal = unreal.Add(b.unreal)
+		}
+		return
+	}
+
+	startEq, _, _ := sumPool()
+	firstSet := len(last) > 0
+	peak := startEq
+	maxDD := decimal.Zero
+	dayTouched := map[string]bool{}
 
 	if len(dayEq) > 0 {
 		sort.SliceStable(dayEq, func(i, j int) bool {
 			return dayEq[i].t.Before(dayEq[j].t)
 		})
-
-		last := map[string]*bookSnap{}
-		firstPool := decimal.Zero
-		firstSet := false
-		peak := decimal.Zero
-		maxDD := decimal.Zero
-
-		sumPool := func() (eq, bal, unreal decimal.Decimal) {
-			for _, b := range last {
-				if !b.seen {
-					continue
-				}
-				eq = eq.Add(b.equity)
-				bal = bal.Add(b.balance)
-				unreal = unreal.Add(b.unreal)
-			}
-			return
-		}
-
 		for _, ev := range dayEq {
 			b := last[ev.sid]
 			if b == nil {
@@ -393,10 +491,12 @@ func applyPoolEquity(m *DailyMetrics, in Input, start, end time.Time) {
 			b.unreal = parseDec(ev.rec.UnrealizedPnL)
 			b.positions = ev.rec.Positions
 			b.seen = true
+			dayTouched[ev.sid] = true
+			carried[ev.sid] = false
 
 			eq, _, _ := sumPool()
 			if !firstSet {
-				firstPool = eq
+				startEq = eq
 				firstSet = true
 				peak = eq
 			}
@@ -410,48 +510,18 @@ func applyPoolEquity(m *DailyMetrics, in Input, start, end time.Time) {
 				}
 			}
 		}
-
-		endEq, endBal, endUnreal := sumPool()
-		m.StartEquity = firstPool.StringFixed(8)
-		m.EndEquity = endEq.StringFixed(8)
-		m.EndBalance = endBal.StringFixed(8)
-		m.EndUnrealized = endUnreal.StringFixed(8)
-		m.PeakEquityDay = peak.StringFixed(8)
-		m.MaxDrawdownPct = maxDD.StringFixed(4)
-		m.OpenPositions = collectOpenPositions(last)
-		m.ByStrategyEnd = strategyEndsFromLast(last)
-		return
 	}
 
-	// No in-window equity JSONL: fall back to all strategy latest_equity.json (pool sum).
-	if len(in.LatestBooks) > 0 {
-		last := map[string]*bookSnap{}
-		for _, bk := range in.LatestBooks {
-			sid := bookKey(bk.StrategyID)
-			last[sid] = &bookSnap{
-				equity:    parseDec(bk.Equity),
-				balance:   parseDec(bk.Balance),
-				unreal:    parseDec(bk.UnrealizedPnL),
-				positions: bk.Positions,
-				seen:      true,
-			}
+	// Books with no in-window snapshot: carry latest equity ≤ day end.
+	for sid, b := range seedEnd {
+		if dayTouched[sid] {
+			continue
 		}
-		var endEq, endBal, endUnreal decimal.Decimal
-		for _, b := range last {
-			endEq = endEq.Add(b.equity)
-			endBal = endBal.Add(b.balance)
-			endUnreal = endUnreal.Add(b.unreal)
-		}
-		m.EndEquity = endEq.StringFixed(8)
-		m.EndBalance = endBal.StringFixed(8)
-		m.EndUnrealized = endUnreal.StringFixed(8)
-		m.OpenPositions = collectOpenPositions(last)
-		m.ByStrategyEnd = strategyEndsFromLast(last)
-		m.MaxDrawdownPct = "n/a"
-		return
+		last[sid] = cloneBookSnap(b)
+		carried[sid] = true
 	}
 
-	if in.Latest != nil {
+	if len(last) == 0 && in.Latest != nil {
 		m.EndEquity = in.Latest.Equity
 		m.EndBalance = in.Latest.Balance
 		m.EndUnrealized = in.Latest.UnrealizedPnL
@@ -469,7 +539,32 @@ func applyPoolEquity(m *DailyMetrics, in Input, start, end time.Time) {
 		m.MaxDrawdownPct = "n/a"
 		return
 	}
-	m.MaxDrawdownPct = "n/a"
+
+	if len(last) == 0 {
+		m.MaxDrawdownPct = "n/a"
+		return
+	}
+
+	endEq, endBal, endUnreal := sumPool()
+	if firstSet {
+		m.StartEquity = startEq.StringFixed(8)
+	}
+	m.EndEquity = endEq.StringFixed(8)
+	m.EndBalance = endBal.StringFixed(8)
+	m.EndUnrealized = endUnreal.StringFixed(8)
+	if firstSet && (len(dayEq) > 0 || len(seedStart) > 0) {
+		m.PeakEquityDay = peak.StringFixed(8)
+		m.MaxDrawdownPct = maxDD.StringFixed(4)
+	} else {
+		m.MaxDrawdownPct = "n/a"
+	}
+	m.OpenPositions = collectOpenPositions(last)
+	m.ByStrategyEnd = strategyEndsFromLast(last, carried)
+	for _, c := range carried {
+		if c {
+			m.CarriedBookCount++
+		}
+	}
 }
 
 func collectOpenPositions(last map[string]*bookSnap) []paper.PositionView {
@@ -508,7 +603,7 @@ func tagPositions(strategyID string, pos []paper.PositionView) []paper.PositionV
 	return out
 }
 
-func strategyEndsFromLast(last map[string]*bookSnap) []StrategyBookEnd {
+func strategyEndsFromLast(last map[string]*bookSnap, carried map[string]bool) []StrategyBookEnd {
 	sids := make([]string, 0, len(last))
 	for sid, b := range last {
 		if b != nil && b.seen {
@@ -529,6 +624,7 @@ func strategyEndsFromLast(last map[string]*bookSnap) []StrategyBookEnd {
 			EndBalance:    b.balance.StringFixed(8),
 			EndUnrealized: b.unreal.StringFixed(8),
 			OpenCount:     n,
+			CarriedEquity: carried[sid],
 		})
 	}
 	return out

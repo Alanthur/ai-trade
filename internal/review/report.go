@@ -187,7 +187,11 @@ func writeMarkdown(path string, rep Report) error {
 	fmt.Fprintf(&b, "| 期末余额（池合计） | %s |\n", emptyDash(m.EndBalance))
 	fmt.Fprintf(&b, "| 期末未实现 PnL（池合计） | %s |\n", emptyDash(m.EndUnrealized))
 	fmt.Fprintf(&b, "| 权益快照数（各账本合计） | %d |\n", m.EquityPoints)
+	fmt.Fprintf(&b, "| 结转权益账本数 | %d |\n", m.CarriedBookCount)
 	b.WriteString("\n")
+	if m.CarriedBookCount > 0 {
+		b.WriteString("> 池合计含**全部**活跃策略账本；无当日 equity 快照的本使用日末前最新权益结转（`carried_equity`），不是漏计为空。\n\n")
+	}
 	fmt.Fprintf(&b, "> %s\n\n", m.AccuracyClaim)
 
 	if len(m.ByStrategy) > 0 {
@@ -214,11 +218,15 @@ func writeMarkdown(path string, rep Report) error {
 
 	if len(m.ByStrategyEnd) > 0 {
 		b.WriteString("## 策略期末附录（单本，非池合计）\n\n")
-		b.WriteString("| 策略 | 期末权益 | 期末余额 | 未实现 | 持仓数 |\n")
-		b.WriteString("|------|----------|----------|--------|--------|\n")
+		b.WriteString("| 策略 | 期末权益 | 期末余额 | 未实现 | 持仓数 | 结转 |\n")
+		b.WriteString("|------|----------|----------|--------|--------|------|\n")
 		for _, s := range m.ByStrategyEnd {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d |\n",
-				s.StrategyID, s.EndEquity, s.EndBalance, s.EndUnrealized, s.OpenCount)
+			carried := ""
+			if s.CarriedEquity {
+				carried = "是"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d | %s |\n",
+				s.StrategyID, s.EndEquity, s.EndBalance, s.EndUnrealized, s.OpenCount, carried)
 		}
 		b.WriteString("\n")
 	}
