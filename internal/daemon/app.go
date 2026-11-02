@@ -398,6 +398,15 @@ func (a *App) strategyNames() string {
 	return strings.Join(names, ",")
 }
 
+// minOpenMoveSummary lists each book's effective open-move floor (strategy override or paper).
+func (a *App) minOpenMoveSummary() string {
+	parts := make([]string, 0, len(a.books))
+	for _, b := range a.books {
+		parts = append(parts, fmt.Sprintf("%s=%.0f", b.id, b.cfg.OpenMoveFloor(a.cfg.Paper)))
+	}
+	return strings.Join(parts, ",")
+}
+
 // Run starts market subscriptions, strategy routing, and the review scheduler until ctx ends.
 func (a *App) Run(ctx context.Context) error {
 	defer a.feed.Close()
@@ -454,6 +463,8 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Regime.ScoreEnter, a.cfg.Regime.ScoreExit, a.cfg.Regime.FlattenOnFlip,
 			a.cfg.Regime.PriceWeight, a.cfg.Regime.PolyNewsWeight)
 	}
+	fmt.Printf("min_open_move_usdt paper_default=%.0f per_strategy=%s\n",
+		a.cfg.Paper.OpenMoveFloor(), a.minOpenMoveSummary())
 
 	if a.opts.SmokeSignals {
 		return a.runSmokeSignals(ctx)

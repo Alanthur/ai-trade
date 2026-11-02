@@ -51,7 +51,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 
 | 动作 | 规则 |
 |------|------|
-| **开仓** | 按信号 `MoveFrac` 算 `qty_needed`，使 `move_usdt = frac×mark×qty ≥ min_open_move_usdt`（默认 **10**）；再按**本策略纸账户**可用保证金 × `strategies[].leverage`（≤ `paper.max_leverage`）得到 `max_qty`。最终 `qty = clamp(max(qty_needed, yaml qty), …, max_qty)`。够则按放大后的 qty 开仓（可远大于 yaml 默认 `0.001`）；即便满保证金仍 `move_usdt <` 阈值 → **跳过**并 INFO。旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭。 |
+| **开仓** | 按信号 `MoveFrac` 算 `qty_needed`，使 `move_usdt = frac×mark×qty ≥ min_open_move_usdt`（纸盘默认 **12**；趋势族策略覆盖 **7**、回归族 **12**）；再按**本策略纸账户**可用保证金 × `strategies[].leverage`（≤ `paper.max_leverage`）得到 `max_qty`。最终 `qty = clamp(max(qty_needed, yaml qty), …, max_qty)`。够则按放大后的 qty 开仓（可远大于 yaml 默认 `0.001`）；即便满保证金仍 `move_usdt <` 阈值 → **跳过**并 INFO。旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭。 |
 | **平仓 / 减仓 / 翻仓前平仓** | ① 持仓未满 `min_hold_sec` → **一律跳过**（含止损）。② 满持仓后若 `|realized| < min_close` 且未触发 `stop_loss_bps`/`take_profit_bps`（或可选 abs）→ 跳过；bps 止损可在 abs 未达标时仍平。INFO 约 30s 节流 |
 
 **算例（500U × 100x BTC）**：权益 500、杠杆 100 → 约 **5 万 USDT** 名义；BTC mark=100000 时 `max_qty ≈ 0.5`。12 bps 信号要凑满 10U 波动：`qty_needed = 10 / (0.0012 × 100000) ≈ 0.083`，远小于 `max_qty` → **按 ~0.083 开仓**（不是卡在 0.001 上直接跳过）。多策略时**每个 book 各自 500U**，互不共用保证金。
@@ -160,7 +160,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `paper.take_profit_abs_pnl_usdt` | `0` | （可选）绝对 USDT 止盈；prefer bps |
 | `paper.pause_funding_abs` | `0.0005` | `\|funding\|` 达阈值时暂停逆势开仓；`0` 关闭 |
 | `paper.funding_poll_sec` | `60` | 公开 premiumIndex 轮询秒数 |
-| `paper.min_open_move_usdt` | `10` | 开仓：按保证金×杠杆放大 qty 后要求 `move_usdt` 下限；`0` 关闭。策略级可覆盖 |
+| `paper.min_open_move_usdt` | `12` | 开仓：按保证金×杠杆放大 qty 后要求 `move_usdt` 下限；`0` 关闭。策略级 `strategies[].min_open_move_usdt` 可覆盖（趋势族默认 7、回归族 12） |
 | `strategies[].leverage` | `100` | 开仓杠杆（≤ `paper.max_leverage`）；用于算 `max_qty≈avail×lev/mark`，勿再默认成 5x |
 | `strategies[].cooldown_sec` | 见 YAML | 同品种信号冷却；亏损另加 `loss_cooldown_sec` |
 | `paper.min_open_target_pnl_usdt` | `0` | （旧）可选 soft size-up 目标；默认关闭。勿与 move 门槛混淆 |

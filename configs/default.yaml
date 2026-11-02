@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.19 regime-hysteresis: central trend_up/trend_down/ranging (60s refresh) + confirm/Schmitt
-# commit; rsi_reversion ranging-only. us_session_track + fee-bleed-cut + charts off kept.
+# v0.19.1 min-open-move-split: trend/breakout strategies use lower min_open_move_usdt (7);
+# reversion family keeps stricter 12. Regime hysteresis + charts off + auto_reset kept.
 # Honesty: no algorithm ensures profit — aim for better net expectancy / less fee bleed under 20% DD.
 
 market:
@@ -31,6 +31,7 @@ paper:
   # Keep 0 unless you explicitly want an abs USDT override alongside bps.
   stop_loss_abs_pnl_usdt: 0
   take_profit_abs_pnl_usdt: 0
+  # Global fallback (reversion inherits). Trend/breakout strategies override to 7 below.
   min_open_move_usdt: 12
   min_open_target_pnl_usdt: 0
   # Edge proxy must clear taker RT (~8bp fee + ~8bp slip). Was 12 — too close to cost floor.
@@ -117,16 +118,20 @@ regime:
 
 # Multi-strategy concurrent paper books.
 # rsi_reversion re-enabled; central regime allowlist restricts opens to ranging.
+# min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
+#   trend/breakout family → 7 (sample in trend windows); reversion → 12 (stricter fee gate).
 # To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend.
 strategies:
   - name: ma_crossover
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     tick_window: 28
     momentum_bps: 20
     cooldown_sec: 150
@@ -134,6 +139,7 @@ strategies:
   - name: mean_reversion
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 12
     mark_window: 45
     reversion_bps: 30
     cooldown_sec: 180
@@ -141,6 +147,7 @@ strategies:
   - name: range_breakout
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     range_bars: 20
     breakout_bps: 14
     cooldown_sec: 180
@@ -148,12 +155,14 @@ strategies:
   - name: poly_news
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
   # --- quant pack ---
   # Re-enabled: opens only when central regime=ranging (mismatch → skip, strategy stays loaded).
   - name: rsi_reversion
     enabled: true
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 12
     rsi_period: 14
     rsi_oversold: 25
     rsi_overbought: 75
@@ -164,6 +173,7 @@ strategies:
   - name: ema_cross
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     fast_period: 12
     slow_period: 26
     cooldown_sec: 120
@@ -171,6 +181,7 @@ strategies:
   - name: macd_cross
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     macd_fast: 12
     macd_slow: 26
     macd_signal: 9
@@ -180,6 +191,7 @@ strategies:
   - name: donchian_breakout
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     donchian_period: 20
     breakout_bps: 12
     cooldown_sec: 180
@@ -189,12 +201,14 @@ strategies:
   - name: us_session_track
     qty: "0.001"
     leverage: 100
+    min_open_move_usdt: 7
     cooldown_sec: 180
     loss_cooldown_sec: 300
   # --- enable for full quant pack ---
   # - name: bollinger_bounce
   #   qty: "0.001"
   #   leverage: 100
+  #   min_open_move_usdt: 12
   #   boll_period: 20
   #   boll_std_dev: 2
   #   min_bandwidth: 0.006
@@ -203,6 +217,7 @@ strategies:
   # - name: supertrend
   #   qty: "0.001"
   #   leverage: 100
+  #   min_open_move_usdt: 7
   #   supertrend_period: 10
   #   supertrend_mult: 3
   #   cooldown_sec: 120

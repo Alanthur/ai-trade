@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.0-regime-hysteresis"
+const Version = "0.19.1-min-open-move-split"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
