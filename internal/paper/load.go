@@ -13,6 +13,14 @@ import (
 type EquityRecord struct {
 	Snapshot
 	RecordedAt time.Time `json:"recorded_at"`
+	// StrategyID is set when loading from data/paper/<strategy>/ (not always on disk).
+	StrategyID string `json:"strategy_id,omitempty"`
+}
+
+// BookLatest is one strategy book's latest_equity.json (for pool EOD / open-position scan).
+type BookLatest struct {
+	StrategyID string
+	Snapshot
 }
 
 // LoadFills reads all fills from a JSONL file (e.g. data/paper/fills.jsonl).
@@ -150,6 +158,7 @@ func LoadAllFills(paperRoot string) ([]Fill, error) {
 }
 
 // LoadAllEquityRecords loads equity JSONL from root and strategy subdirs.
+// Records from strategy subdirs are tagged with StrategyID = directory name.
 func LoadAllEquityRecords(paperRoot string) ([]EquityRecord, error) {
 	var out []EquityRecord
 	rootEq, err := LoadEquityRecords(DefaultEquityPath(paperRoot))
@@ -176,7 +185,45 @@ func LoadAllEquityRecords(paperRoot string) ([]EquityRecord, error) {
 		if err != nil {
 			return nil, err
 		}
+		for i := range eq {
+			if eq[i].StrategyID == "" {
+				eq[i].StrategyID = e.Name()
+			}
+		}
 		out = append(out, eq...)
+	}
+	return out, nil
+}
+
+// LoadAllLatestEquity loads latest_equity.json from every strategy book under paperRoot
+// (skips _archive). Used so review open-position snapshots cover cross-day holds.
+func LoadAllLatestEquity(paperRoot string) ([]BookLatest, error) {
+	var out []BookLatest
+	entries, err := os.ReadDir(paperRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return out, nil
+		}
+		return nil, fmt.Errorf("read paper dir: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == ArchiveName {
+			continue
+		}
+		snap, ok, err := LoadLatestEquity(filepath.Join(paperRoot, e.Name()))
+		if err != nil {
+			return nil, fmt.Errorf("latest equity %s: %w", e.Name(), err)
+		}
+		if !ok {
+			continue
+		}
+		out = append(out, BookLatest{StrategyID: e.Name(), Snapshot: snap})
+	}
+	// Legacy single-book root latest_equity.json (pre multi-strategy layout).
+	if snap, ok, err := LoadLatestEquity(paperRoot); err != nil {
+		return nil, err
+	} else if ok {
+		out = append(out, BookLatest{StrategyID: "", Snapshot: snap})
 	}
 	return out, nil
 }

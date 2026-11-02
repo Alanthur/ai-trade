@@ -99,21 +99,24 @@ func GenerateAutoReset(opts AutoResetOptions) (AutoResetResult, error) {
 	}
 	equity = filterNonArchiveEquity(opts.PaperDir, equity)
 
-	var latestPtr *paper.Snapshot
-	// Prefer summing live book equities from opts; still attach one latest if present at root.
-	if snap, ok, err := paper.LoadLatestEquity(opts.PaperDir); err != nil {
+	books, err := paper.LoadAllLatestEquity(opts.PaperDir)
+	if err != nil {
 		return AutoResetResult{}, err
-	} else if ok {
+	}
+	var latestPtr *paper.Snapshot
+	if len(books) == 1 {
+		snap := books[0].Snapshot
 		latestPtr = &snap
 	}
 
 	metrics := summary.ComputeSegment(summary.Input{
-		Fills:  fills,
-		Equity: equity,
-		Latest: latestPtr,
-		Date:   time.Now().In(opts.Loc),
-		Loc:    opts.Loc,
-		DayCut: opts.DayCut,
+		Fills:       fills,
+		Equity:      equity,
+		Latest:      latestPtr,
+		LatestBooks: books,
+		Date:        time.Now().In(opts.Loc),
+		Loc:         opts.Loc,
+		DayCut:      opts.DayCut,
 	})
 
 	rep := AutoResetReport{

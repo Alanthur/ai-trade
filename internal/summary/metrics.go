@@ -24,10 +24,11 @@ const MetricDefinitions = `
 | 已实现 PnL | 当日所有 reduce/close 的 realized_pnl 之和（已扣该笔平仓手续费） |
 | 手续费合计 | 当日全部成交 fee 之和 |
 | 滑点成本合计 | 当日全部成交 slippage 字段之和 |
-| 最大回撤 (日内) | 当日权益曲线相对当日峰值的最大回撤百分比 |
-| 期末权益 | 当日最后一条权益快照的 equity；若无则用最新 latest_equity |
-| 开仓快照 | 期末权益快照中的持仓列表 |
+| 最大回撤 (日内) | **池**权益曲线（各策略末知权益之和随时间推进）相对当日池峰值的最大回撤百分比 |
+| 池期末权益 | 各策略当日最后一条权益快照 equity **求和**（不是单本 500）；无当日快照时对各策略 latest_equity 求和 |
+| 开仓快照 | 遍历**全部**策略账本期末/latest 持仓（含跨日仓），不是只看最后写入的那一本 |
 | 按策略 (by_strategy) | 按 fill.strategy_id 拆分的成交/胜率/已实现 PnL/手续费，便于同日对比 |
+| 策略期末附录 | 各策略单独期末权益/余额/未实现（附录；主表用池合计） |
 
 说明：高胜率低盈亏比仍可能亏钱；费用与滑点已计入 realized。**不要把胜率当作「准确率 ≥ 90%」**。
 一期「高频纸交易」= 短持仓 WS mark/aggTrade/1m 模拟，**不是**交易所托管级超低延迟 HFT。
@@ -55,6 +56,15 @@ type StrategyPnL struct {
 	WinRate      string `json:"win_rate"`
 }
 
+// StrategyBookEnd is one strategy book's end-of-window equity (appendix; pool totals sum these).
+type StrategyBookEnd struct {
+	StrategyID    string `json:"strategy_id"`
+	EndEquity     string `json:"end_equity"`
+	EndBalance    string `json:"end_balance"`
+	EndUnrealized string `json:"end_unrealized_pnl"`
+	OpenCount     int    `json:"open_position_count"`
+}
+
 // DailyMetrics is the Phase-1 end-of-day aggregate.
 type DailyMetrics struct {
 	Date             string               `json:"date"` // YYYY-MM-DD in day-cut TZ
@@ -73,6 +83,8 @@ type DailyMetrics struct {
 	TotalFees        string               `json:"total_fees"`
 	TotalSlippage    string               `json:"total_slippage"`
 	MaxDrawdownPct   string               `json:"max_drawdown_pct_intraday"`
+	// StartEquity / EndEquity / EndBalance / EndUnrealized are **pool totals**
+	// (sum across strategy books), not a single-book snapshot.
 	StartEquity      string               `json:"start_equity,omitempty"`
 	EndEquity        string               `json:"end_equity,omitempty"`
 	EndBalance       string               `json:"end_balance,omitempty"`
@@ -80,6 +92,8 @@ type DailyMetrics struct {
 	PeakEquityDay    string               `json:"peak_equity_day,omitempty"`
 	BySymbol         []SymbolPnL          `json:"by_symbol"`
 	ByStrategy       []StrategyPnL        `json:"by_strategy,omitempty"`
+	// ByStrategyEnd lists each book's end equity (appendix).
+	ByStrategyEnd    []StrategyBookEnd    `json:"by_strategy_end,omitempty"`
 	OpenPositions    []paper.PositionView `json:"open_positions"`
 	EquityPoints     int                  `json:"equity_snapshot_count"`
 	AccuracyClaim    string               `json:"accuracy_claim"` // always an honest disclaimer
@@ -89,10 +103,12 @@ type DailyMetrics struct {
 type Input struct {
 	Fills  []paper.Fill
 	Equity []paper.EquityRecord
-	Latest *paper.Snapshot // optional fallback for open positions / end equity
-	Date   time.Time       // any instant on the desired calendar day
-	Loc    *time.Location
-	DayCut string // for labeling, e.g. "local"
+	Latest *paper.Snapshot // optional legacy single-book fallback
+	// LatestBooks: all strategy latest_equity.json (preferred fallback for pool + opens).
+	LatestBooks []paper.BookLatest
+	Date        time.Time // any instant on the desired calendar day
+	Loc         *time.Location
+	DayCut      string // for labeling, e.g. "local"
 }
 
 // Compute builds DailyMetrics for the calendar day of in.Date in in.Loc.
@@ -303,35 +319,87 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		})
 	}
 
-	// Equity curve for the window → max drawdown + start/end.
-	var dayEq []paper.EquityRecord
+	applyPoolEquity(&m, in, start, end)
+	return m
+}
+
+const untaggedBook = "(untagged)"
+
+func bookKey(sid string) string {
+	if sid == "" {
+		return untaggedBook
+	}
+	return sid
+}
+
+type bookSnap struct {
+	equity    decimal.Decimal
+	balance   decimal.Decimal
+	unreal    decimal.Decimal
+	positions []paper.PositionView
+	seen      bool
+}
+
+func applyPoolEquity(m *DailyMetrics, in Input, start, end time.Time) {
+	type timedEq struct {
+		t   time.Time
+		sid string
+		rec paper.EquityRecord
+	}
+	var dayEq []timedEq
 	for _, e := range in.Equity {
 		t := e.RecordedAt
 		if t.IsZero() {
 			t = e.UpdatedAt
 		}
-		if t.Before(start) || !t.Before(end) {
+		if t.IsZero() || t.Before(start) || !t.Before(end) {
 			continue
 		}
-		dayEq = append(dayEq, e)
+		dayEq = append(dayEq, timedEq{t: t, sid: bookKey(e.StrategyID), rec: e})
 	}
 	m.EquityPoints = len(dayEq)
 
 	if len(dayEq) > 0 {
-		m.StartEquity = dayEq[0].Equity
-		last := dayEq[len(dayEq)-1]
-		m.EndEquity = last.Equity
-		m.EndBalance = last.Balance
-		m.EndUnrealized = last.UnrealizedPnL
-		m.OpenPositions = last.Positions
-		if m.OpenPositions == nil {
-			m.OpenPositions = []paper.PositionView{}
+		sort.SliceStable(dayEq, func(i, j int) bool {
+			return dayEq[i].t.Before(dayEq[j].t)
+		})
+
+		last := map[string]*bookSnap{}
+		firstPool := decimal.Zero
+		firstSet := false
+		peak := decimal.Zero
+		maxDD := decimal.Zero
+
+		sumPool := func() (eq, bal, unreal decimal.Decimal) {
+			for _, b := range last {
+				if !b.seen {
+					continue
+				}
+				eq = eq.Add(b.equity)
+				bal = bal.Add(b.balance)
+				unreal = unreal.Add(b.unreal)
+			}
+			return
 		}
 
-		peak := parseDec(dayEq[0].Equity)
-		maxDD := decimal.Zero
-		for _, e := range dayEq {
-			eq := parseDec(e.Equity)
+		for _, ev := range dayEq {
+			b := last[ev.sid]
+			if b == nil {
+				b = &bookSnap{}
+				last[ev.sid] = b
+			}
+			b.equity = parseDec(ev.rec.Equity)
+			b.balance = parseDec(ev.rec.Balance)
+			b.unreal = parseDec(ev.rec.UnrealizedPnL)
+			b.positions = ev.rec.Positions
+			b.seen = true
+
+			eq, _, _ := sumPool()
+			if !firstSet {
+				firstPool = eq
+				firstSet = true
+				peak = eq
+			}
 			if eq.GreaterThan(peak) {
 				peak = eq
 			}
@@ -342,22 +410,128 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 				}
 			}
 		}
+
+		endEq, endBal, endUnreal := sumPool()
+		m.StartEquity = firstPool.StringFixed(8)
+		m.EndEquity = endEq.StringFixed(8)
+		m.EndBalance = endBal.StringFixed(8)
+		m.EndUnrealized = endUnreal.StringFixed(8)
 		m.PeakEquityDay = peak.StringFixed(8)
 		m.MaxDrawdownPct = maxDD.StringFixed(4)
-	} else if in.Latest != nil {
+		m.OpenPositions = collectOpenPositions(last)
+		m.ByStrategyEnd = strategyEndsFromLast(last)
+		return
+	}
+
+	// No in-window equity JSONL: fall back to all strategy latest_equity.json (pool sum).
+	if len(in.LatestBooks) > 0 {
+		last := map[string]*bookSnap{}
+		for _, bk := range in.LatestBooks {
+			sid := bookKey(bk.StrategyID)
+			last[sid] = &bookSnap{
+				equity:    parseDec(bk.Equity),
+				balance:   parseDec(bk.Balance),
+				unreal:    parseDec(bk.UnrealizedPnL),
+				positions: bk.Positions,
+				seen:      true,
+			}
+		}
+		var endEq, endBal, endUnreal decimal.Decimal
+		for _, b := range last {
+			endEq = endEq.Add(b.equity)
+			endBal = endBal.Add(b.balance)
+			endUnreal = endUnreal.Add(b.unreal)
+		}
+		m.EndEquity = endEq.StringFixed(8)
+		m.EndBalance = endBal.StringFixed(8)
+		m.EndUnrealized = endUnreal.StringFixed(8)
+		m.OpenPositions = collectOpenPositions(last)
+		m.ByStrategyEnd = strategyEndsFromLast(last)
+		m.MaxDrawdownPct = "n/a"
+		return
+	}
+
+	if in.Latest != nil {
 		m.EndEquity = in.Latest.Equity
 		m.EndBalance = in.Latest.Balance
 		m.EndUnrealized = in.Latest.UnrealizedPnL
-		m.OpenPositions = in.Latest.Positions
+		m.OpenPositions = tagPositions("", in.Latest.Positions)
 		if m.OpenPositions == nil {
 			m.OpenPositions = []paper.PositionView{}
 		}
+		m.ByStrategyEnd = []StrategyBookEnd{{
+			StrategyID:    untaggedBook,
+			EndEquity:     in.Latest.Equity,
+			EndBalance:    in.Latest.Balance,
+			EndUnrealized: in.Latest.UnrealizedPnL,
+			OpenCount:     len(m.OpenPositions),
+		}}
 		m.MaxDrawdownPct = "n/a"
-	} else {
-		m.MaxDrawdownPct = "n/a"
+		return
 	}
+	m.MaxDrawdownPct = "n/a"
+}
 
-	return m
+func collectOpenPositions(last map[string]*bookSnap) []paper.PositionView {
+	sids := make([]string, 0, len(last))
+	for sid, b := range last {
+		if b != nil && b.seen {
+			sids = append(sids, sid)
+		}
+	}
+	sort.Strings(sids)
+	var out []paper.PositionView
+	for _, sid := range sids {
+		tag := sid
+		if tag == untaggedBook {
+			tag = ""
+		}
+		out = append(out, tagPositions(tag, last[sid].positions)...)
+	}
+	if out == nil {
+		out = []paper.PositionView{}
+	}
+	return out
+}
+
+func tagPositions(strategyID string, pos []paper.PositionView) []paper.PositionView {
+	if len(pos) == 0 {
+		return nil
+	}
+	out := make([]paper.PositionView, 0, len(pos))
+	for _, p := range pos {
+		if p.StrategyID == "" && strategyID != "" {
+			p.StrategyID = strategyID
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func strategyEndsFromLast(last map[string]*bookSnap) []StrategyBookEnd {
+	sids := make([]string, 0, len(last))
+	for sid, b := range last {
+		if b != nil && b.seen {
+			sids = append(sids, sid)
+		}
+	}
+	sort.Strings(sids)
+	out := make([]StrategyBookEnd, 0, len(sids))
+	for _, sid := range sids {
+		b := last[sid]
+		n := 0
+		if b.positions != nil {
+			n = len(b.positions)
+		}
+		out = append(out, StrategyBookEnd{
+			StrategyID:    sid,
+			EndEquity:     b.equity.StringFixed(8),
+			EndBalance:    b.balance.StringFixed(8),
+			EndUnrealized: b.unreal.StringFixed(8),
+			OpenCount:     n,
+		})
+	}
+	return out
 }
 
 func parseDec(s string) decimal.Decimal {

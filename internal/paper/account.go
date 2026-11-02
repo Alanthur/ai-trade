@@ -189,6 +189,7 @@ type Snapshot struct {
 
 // PositionView is JSON-friendly position data.
 type PositionView struct {
+	StrategyID    string    `json:"strategy_id,omitempty"`
 	Symbol        string    `json:"symbol"`
 	Side          string    `json:"side"`
 	Qty           string    `json:"qty"`

@@ -74,26 +74,27 @@ func Generate(opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	latest, ok, err := paper.LoadLatestEquity(opts.PaperDir)
+	books, err := paper.LoadAllLatestEquity(opts.PaperDir)
 	if err != nil {
 		return Result{}, err
 	}
-
 	var latestPtr *paper.Snapshot
-	if ok {
-		latestPtr = &latest
+	if len(books) == 1 {
+		snap := books[0].Snapshot
+		latestPtr = &snap
 	}
 
 	start, end := summary.DayWindow(opts.Date, opts.Loc)
 	dayFills := filterFills(fills, start, end)
 
 	metrics := summary.Compute(summary.Input{
-		Fills:  fills,
-		Equity: equity,
-		Latest: latestPtr,
-		Date:   opts.Date,
-		Loc:    opts.Loc,
-		DayCut: opts.DayCut,
+		Fills:       fills,
+		Equity:      equity,
+		Latest:      latestPtr,
+		LatestBooks: books,
+		Date:        opts.Date,
+		Loc:         opts.Loc,
+		DayCut:      opts.DayCut,
 	})
 
 	sigNotes := buildSignalsNotes(opts.SignalsDir, opts.Date, opts.Loc)
@@ -180,12 +181,12 @@ func writeMarkdown(path string, rep Report) error {
 	fmt.Fprintf(&b, "| 已实现 PnL (USDT) | %s |\n", m.RealizedPnL)
 	fmt.Fprintf(&b, "| 手续费合计 | %s |\n", m.TotalFees)
 	fmt.Fprintf(&b, "| 滑点成本合计 | %s |\n", m.TotalSlippage)
-	fmt.Fprintf(&b, "| 日内最大回撤 %% | %s |\n", m.MaxDrawdownPct)
-	fmt.Fprintf(&b, "| 日初权益 | %s |\n", emptyDash(m.StartEquity))
-	fmt.Fprintf(&b, "| 期末权益 | %s |\n", emptyDash(m.EndEquity))
-	fmt.Fprintf(&b, "| 期末余额 | %s |\n", emptyDash(m.EndBalance))
-	fmt.Fprintf(&b, "| 期末未实现 PnL | %s |\n", emptyDash(m.EndUnrealized))
-	fmt.Fprintf(&b, "| 权益快照数 | %d |\n", m.EquityPoints)
+	fmt.Fprintf(&b, "| 日内最大回撤 %%（池） | %s |\n", m.MaxDrawdownPct)
+	fmt.Fprintf(&b, "| 日初权益（池合计） | %s |\n", emptyDash(m.StartEquity))
+	fmt.Fprintf(&b, "| 期末权益（池合计） | %s |\n", emptyDash(m.EndEquity))
+	fmt.Fprintf(&b, "| 期末余额（池合计） | %s |\n", emptyDash(m.EndBalance))
+	fmt.Fprintf(&b, "| 期末未实现 PnL（池合计） | %s |\n", emptyDash(m.EndUnrealized))
+	fmt.Fprintf(&b, "| 权益快照数（各账本合计） | %d |\n", m.EquityPoints)
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "> %s\n\n", m.AccuracyClaim)
 
@@ -211,15 +212,30 @@ func writeMarkdown(path string, rep Report) error {
 		b.WriteString("\n")
 	}
 
-	b.WriteString("## 开仓快照（期末）\n\n")
+	if len(m.ByStrategyEnd) > 0 {
+		b.WriteString("## 策略期末附录（单本，非池合计）\n\n")
+		b.WriteString("| 策略 | 期末权益 | 期末余额 | 未实现 | 持仓数 |\n")
+		b.WriteString("|------|----------|----------|--------|--------|\n")
+		for _, s := range m.ByStrategyEnd {
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %d |\n",
+				s.StrategyID, s.EndEquity, s.EndBalance, s.EndUnrealized, s.OpenCount)
+		}
+		b.WriteString("\n")
+	}
+
+	b.WriteString("## 开仓快照（期末 · 全策略账本）\n\n")
 	if len(m.OpenPositions) == 0 {
 		b.WriteString("_无持仓_\n\n")
 	} else {
-		b.WriteString("| 品种 | 方向 | 数量 | 开仓价 | 杠杆 | 保证金 | 未实现 PnL | 标记价 |\n")
-		b.WriteString("|------|------|------|--------|------|--------|------------|--------|\n")
+		b.WriteString("| 策略 | 品种 | 方向 | 数量 | 开仓价 | 杠杆 | 保证金 | 未实现 PnL | 标记价 |\n")
+		b.WriteString("|------|------|------|------|--------|------|--------|------------|--------|\n")
 		for _, p := range m.OpenPositions {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s | %dx | %s | %s | %s |\n",
-				p.Symbol, p.Side, p.Qty, p.EntryPrice, p.Leverage, p.Margin, p.UnrealizedPnL, p.MarkPrice)
+			sid := p.StrategyID
+			if sid == "" {
+				sid = "—"
+			}
+			fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %dx | %s | %s | %s |\n",
+				sid, p.Symbol, p.Side, p.Qty, p.EntryPrice, p.Leverage, p.Margin, p.UnrealizedPnL, p.MarkPrice)
 		}
 		b.WriteString("\n")
 	}

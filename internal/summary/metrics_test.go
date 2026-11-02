@@ -82,3 +82,61 @@ func TestDayWindowLocal(t *testing.T) {
 		t.Fatalf("date=%s", FormatDate(start, loc))
 	}
 }
+
+func TestComputePoolEndEquitySumsStrategyBooks(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	day := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
+
+	// Interleaved books: last chronological row is ma_crossover=500 flat — old bug
+	// would report end_equity=500 / no positions and miss mean_reversion's open.
+	eq := []paper.EquityRecord{
+		{
+			StrategyID: "mean_reversion",
+			Snapshot: paper.Snapshot{
+				Equity: "480", Balance: "470", UnrealizedPnL: "10",
+				Positions: []paper.PositionView{{Symbol: "BTCUSDT", Side: "long", Qty: "0.001"}},
+			},
+			RecordedAt: time.Date(2026, 11, 1, 20, 17, 0, 0, loc),
+		},
+		{
+			StrategyID: "ma_crossover",
+			Snapshot:   paper.Snapshot{Equity: "500", Balance: "500", UnrealizedPnL: "0"},
+			RecordedAt: time.Date(2026, 11, 1, 21, 0, 0, 0, loc),
+		},
+		{
+			StrategyID: "rsi_reversion",
+			Snapshot:   paper.Snapshot{Equity: "490", Balance: "490", UnrealizedPnL: "0"},
+			RecordedAt: time.Date(2026, 11, 1, 18, 0, 0, 0, loc),
+		},
+	}
+
+	m := Compute(Input{Equity: eq, Date: day, Loc: loc, DayCut: "local"})
+	if m.EndEquity != "1470.00000000" { // 480+500+490
+		t.Fatalf("pool end_equity=%s want 1470", m.EndEquity)
+	}
+	if len(m.OpenPositions) != 1 || m.OpenPositions[0].Symbol != "BTCUSDT" || m.OpenPositions[0].StrategyID != "mean_reversion" {
+		t.Fatalf("open positions: %+v", m.OpenPositions)
+	}
+	if len(m.ByStrategyEnd) != 3 {
+		t.Fatalf("by_strategy_end=%d want 3: %+v", len(m.ByStrategyEnd), m.ByStrategyEnd)
+	}
+}
+
+func TestComputePoolFallsBackToAllLatestBooks(t *testing.T) {
+	loc := time.FixedZone("CST", 8*3600)
+	day := time.Date(2026, 11, 1, 12, 0, 0, 0, loc)
+	books := []paper.BookLatest{
+		{StrategyID: "a", Snapshot: paper.Snapshot{Equity: "500", Balance: "500"}},
+		{StrategyID: "b", Snapshot: paper.Snapshot{
+			Equity: "450", Balance: "440", UnrealizedPnL: "10",
+			Positions: []paper.PositionView{{Symbol: "ETHUSDT", Side: "short", Qty: "0.01"}},
+		}},
+	}
+	m := Compute(Input{LatestBooks: books, Date: day, Loc: loc})
+	if m.EndEquity != "950.00000000" {
+		t.Fatalf("end=%s", m.EndEquity)
+	}
+	if len(m.OpenPositions) != 1 || m.OpenPositions[0].StrategyID != "b" {
+		t.Fatalf("opens: %+v", m.OpenPositions)
+	}
+}
