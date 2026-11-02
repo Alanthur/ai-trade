@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.3-pool-equity-carry"
+const Version = "0.19.4-loss-autopsy-fixes"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -400,6 +400,17 @@ type SteeringConfig struct {
 	SizeMultMin float64 `yaml:"size_mult_min"`
 	SizeMultMax float64 `yaml:"size_mult_max"`
 	AlignBoost float64 `yaml:"align_boost"`
+	// RejectAgainstBias skips new opens whose side fights a clear long/short bias
+	// (bias=short + buy, or bias=long + sell). Neutral bias never rejects. nil → true.
+	RejectAgainstBias *bool `yaml:"reject_against_bias"`
+}
+
+// RejectAgainstBiasEnabled reports whether opposite-bias opens are skipped (default true).
+func (s SteeringConfig) RejectAgainstBiasEnabled() bool {
+	if s.RejectAgainstBias == nil {
+		return true
+	}
+	return *s.RejectAgainstBias
 }
 
 // SignalsEnabled returns whether the signals subsystem is on (default true).
@@ -706,14 +717,15 @@ func defaultSignals() SignalsConfig {
 			Limit:           25,
 		},
 		Steering: SteeringConfig{
-			Enabled:         &on,
-			PollIntervalSec: 60,
-			MinNewsAbsScore: 0.15,
-			PolyYesBullish:  0.58,
-			PolyYesBearish:  0.42,
-			SizeMultMin:     0.4,
-			SizeMultMax:     1.0,
-			AlignBoost:      0.2,
+			Enabled:           &on,
+			PollIntervalSec:   60,
+			MinNewsAbsScore:   0.15,
+			PolyYesBullish:    0.58,
+			PolyYesBearish:    0.42,
+			SizeMultMin:       0.4,
+			SizeMultMax:       1.0,
+			AlignBoost:        0.2,
+			RejectAgainstBias: &on,
 		},
 	}
 }
@@ -1074,6 +1086,9 @@ func mergeSignals(base, overlay SignalsConfig) SignalsConfig {
 	if overlay.Steering.AlignBoost != 0 {
 		out.Steering.AlignBoost = overlay.Steering.AlignBoost
 	}
+	if overlay.Steering.RejectAgainstBias != nil {
+		out.Steering.RejectAgainstBias = overlay.Steering.RejectAgainstBias
+	}
 	return out
 }
 
@@ -1361,6 +1376,9 @@ func applySignalsDefaults(s *SignalsConfig) {
 	}
 	if s.Steering.AlignBoost == 0 {
 		s.Steering.AlignBoost = def.Steering.AlignBoost
+	}
+	if s.Steering.RejectAgainstBias == nil {
+		s.Steering.RejectAgainstBias = def.Steering.RejectAgainstBias
 	}
 }
 

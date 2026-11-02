@@ -756,6 +756,9 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 	for _, sig := range sigs {
 		sig = a.steerSignal(b.id, sig)
 		if !sig.ReduceOnly {
+			if a.skipOpenAgainstSteerBias(b.id, sig) {
+				continue
+			}
 			if ok, reg := a.regimeAllowsOpen(b.id, false); !ok {
 				a.log.Info(fmt.Sprintf("regime gate: strategy=%s regime=%s", b.id, reg.String()),
 					"strategy", b.id, "regime", reg.String(), "symbol", sig.Symbol, "side", sig.Side,
@@ -900,6 +903,36 @@ func (a *App) strategyEnabled(id string) bool {
 	if en, exists := dec.Enabled[id]; exists {
 		return en
 	}
+	return true
+}
+
+// skipOpenAgainstSteerBias rejects opens that fight a clear steering bias when configured.
+// size_mult_max only caps Decision.SizeMultiplier; logged "steer xN" is weight*size_mult.
+func (a *App) skipOpenAgainstSteerBias(id string, sig strategy.Signal) bool {
+	if a.opts.SmokeAutoTrade {
+		return false
+	}
+	if !a.cfg.Signals.Steering.RejectAgainstBiasEnabled() {
+		return false
+	}
+	if a.signals == nil {
+		return false
+	}
+	dec, ok := a.signals.Latest()
+	if !ok {
+		return false
+	}
+	if !steering.ConflictsOpen(dec.Bias, sig.Side) {
+		return false
+	}
+	a.log.Info("skip open: against steer bias",
+		"strategy", id,
+		"symbol", sig.Symbol,
+		"side", sig.Side,
+		"bias", string(dec.Bias),
+		"aligned", dec.Aligned,
+		"reason", sig.Reason,
+	)
 	return true
 }
 

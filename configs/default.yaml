@@ -1,8 +1,9 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.19.1 min-open-move-split: trend/breakout strategies use lower min_open_move_usdt (7);
-# reversion family keeps stricter 12. Regime hysteresis + charts off + auto_reset kept.
-# Honesty: no algorithm ensures profit — aim for better net expectancy / less fee bleed under 20% DD.
+# v0.19.4 loss-autopsy-fixes (2026-11-03): disable range_breakout (donchian kept) to cut
+# correlated double stops; tighter max_notional/max_daily_loss on remaining breakout/tick;
+# reject opens that fight strong steering bias. Keep hysteresis, min_open_move 7/12,
+# pool equity carry, charts off, auto_reset, fee caps. No PnL guarantees.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -132,6 +133,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 7
+    # 11/02 autopsy: cut single-leg stop USDT + trip day pause sooner (no win-rate claim).
+    max_notional_usdt: 3000
+    max_daily_loss_usdt: 40
     tick_window: 28
     momentum_bps: 20
     cooldown_sec: 150
@@ -144,10 +148,16 @@ strategies:
     reversion_bps: 30
     cooldown_sec: 180
     loss_cooldown_sec: 360
+  # Decorrelate breakout family (11/02): donch≈range four mirrored stacks ≈80% of day PnL.
+  # Choice: disable range_breakout (config-only) rather than pool mutex — simplest, reversible.
+  # Caps below apply if re-enabled later.
   - name: range_breakout
+    enabled: false
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 7
+    max_notional_usdt: 3000
+    max_daily_loss_usdt: 40
     range_bars: 20
     breakout_bps: 14
     cooldown_sec: 180
@@ -192,6 +202,8 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 7
+    max_notional_usdt: 3000
+    max_daily_loss_usdt: 40
     donchian_period: 20
     breakout_bps: 12
     cooldown_sec: 180
@@ -246,6 +258,9 @@ signals:
     size_mult_min: 0.4
     size_mult_max: 1.0
     align_boost: 0.2
+    # Skip new opens whose side fights a clear long/short bias (neutral → allow both).
+    # Note: log "steer x1.37" is weight*size_mult; size_mult_max only caps the size term.
+    reject_against_bias: true
 
 # 5m OHLC aggregation stays on for regime/strategies (in-memory + optional persist_dir).
 # PNG chart scheduler/renderer is OFF for now (enabled: false) — no every-2h :01 PNGs.

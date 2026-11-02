@@ -3,9 +3,31 @@ package steering
 import (
 	"testing"
 
+	"ai-trade/internal/exchange"
 	"ai-trade/internal/signals/news"
 	"ai-trade/internal/signals/polymarket"
 )
+
+func TestConflictsOpen(t *testing.T) {
+	cases := []struct {
+		bias Bias
+		side exchange.Side
+		want bool
+	}{
+		{BiasShort, exchange.SideBuy, true},
+		{BiasShort, exchange.SideSell, false},
+		{BiasLong, exchange.SideSell, true},
+		{BiasLong, exchange.SideBuy, false},
+		{BiasNeutral, exchange.SideBuy, false},
+		{BiasNeutral, exchange.SideSell, false},
+		{"", exchange.SideBuy, false},
+	}
+	for _, tc := range cases {
+		if got := ConflictsOpen(tc.bias, tc.side); got != tc.want {
+			t.Fatalf("ConflictsOpen(%q,%q)=%v want %v", tc.bias, tc.side, got, tc.want)
+		}
+	}
+}
 
 func TestEvaluateAlignedBullish(t *testing.T) {
 	p := Policy{Cfg: DefaultConfig()}

@@ -6,9 +6,23 @@ import (
 	"strings"
 	"time"
 
+	"ai-trade/internal/exchange"
 	"ai-trade/internal/signals/news"
 	"ai-trade/internal/signals/polymarket"
 )
+
+// ConflictsOpen reports whether an open side fights a clear directional bias.
+// Neutral / empty bias never conflicts. Reduce-only / closes are the caller's concern.
+func ConflictsOpen(bias Bias, side exchange.Side) bool {
+	switch bias {
+	case BiasLong:
+		return side == exchange.SideSell
+	case BiasShort:
+		return side == exchange.SideBuy
+	default:
+		return false
+	}
+}
 
 // Bias is the directional lean for paper books.
 type Bias string
