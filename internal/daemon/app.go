@@ -759,6 +759,9 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 			if a.skipOpenAgainstSteerBias(b.id, sig) {
 				continue
 			}
+			if a.skipOpenOneSymbol(b, sig) {
+				continue
+			}
 			if ok, reg := a.regimeAllowsOpen(b.id, false); !ok {
 				a.log.Info(fmt.Sprintf("regime gate: strategy=%s regime=%s", b.id, reg.String()),
 					"strategy", b.id, "regime", reg.String(), "symbol", sig.Symbol, "side", sig.Side,
@@ -903,6 +906,29 @@ func (a *App) strategyEnabled(id string) bool {
 	if en, exists := dec.Enabled[id]; exists {
 		return en
 	}
+	return true
+}
+
+// skipOpenOneSymbol rejects a new open when the strategy is configured for one_symbol_open
+// and this book already holds a position on a different symbol (blocks BTC+ETH stacks).
+func (a *App) skipOpenOneSymbol(b *book, sig strategy.Signal) bool {
+	if a.opts.SmokeAutoTrade {
+		return false
+	}
+	if b == nil || !b.cfg.OneSymbolOpenEnabled() {
+		return false
+	}
+	other, ok := b.engine.Account().OtherOpenSymbol(sig.Symbol)
+	if !ok {
+		return false
+	}
+	a.log.Info("skip open: one_symbol_open (other position)",
+		"strategy", b.id,
+		"symbol", sig.Symbol,
+		"side", sig.Side,
+		"open_symbol", other,
+		"reason", sig.Reason,
+	)
 	return true
 }
 

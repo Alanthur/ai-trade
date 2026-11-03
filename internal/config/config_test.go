@@ -56,6 +56,46 @@ strategies:
 	}
 }
 
+func TestLoadUSSessionTightenKnobs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+strategies:
+  - name: us_session_track
+    qty: "0.001"
+    leverage: 100
+    max_notional_usdt: 1500
+    max_daily_loss_usdt: 30
+    one_symbol_open: true
+us_equity:
+  return_bps: 18
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := EnabledStrategies(cfg)
+	if len(got) != 1 || got[0].Name != "us_session_track" {
+		t.Fatalf("got %+v", got)
+	}
+	s := got[0]
+	if !s.OneSymbolOpenEnabled() {
+		t.Fatal("want one_symbol_open enabled")
+	}
+	if s.MaxNotionalFloor(cfg.Paper) != 1500 {
+		t.Fatalf("max_notional=%v", s.MaxNotionalFloor(cfg.Paper))
+	}
+	if s.MaxDailyLossFloor(cfg.Paper) != 30 {
+		t.Fatalf("max_daily_loss=%v", s.MaxDailyLossFloor(cfg.Paper))
+	}
+	if cfg.USEquity.ReturnBPS != 18 {
+		t.Fatalf("return_bps=%v", cfg.USEquity.ReturnBPS)
+	}
+}
+
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
 	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 12 ||

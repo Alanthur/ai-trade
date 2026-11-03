@@ -300,6 +300,22 @@ func (a *Account) Position(symbol exchange.Symbol) (Position, bool) {
 	return *p, true
 }
 
+// OtherOpenSymbol reports whether any position exists on a symbol other than exclude.
+// Used by one_symbol_open gate (e.g. us_session_track: reject ETH while BTC is open).
+func (a *Account) OtherOpenSymbol(exclude exchange.Symbol) (exchange.Symbol, bool) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	for sym, p := range a.Positions {
+		if p == nil || sym == exclude {
+			continue
+		}
+		if p.Qty.IsPositive() {
+			return sym, true
+		}
+	}
+	return "", false
+}
+
 // Snapshot builds a JSON-friendly equity snapshot.
 func (a *Account) Snapshot() Snapshot {
 	a.mu.RLock()

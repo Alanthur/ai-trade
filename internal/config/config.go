@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.4-loss-autopsy-fixes"
+const Version = "0.19.5-us-session-tighten"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -488,6 +488,14 @@ type StrategyConfig struct {
 	MaxNotionalUSDT *float64 `yaml:"max_notional_usdt"`
 	// MaxDailyLossUSDT overrides paper.max_daily_loss_usdt for this strategy (nil = inherit).
 	MaxDailyLossUSDT *float64 `yaml:"max_daily_loss_usdt"`
+	// OneSymbolOpen: when true, reject a new open if this book already holds any other symbol.
+	// Used by us_session_track to block BTC+ETH same-window stacks (nil/false = off).
+	OneSymbolOpen *bool `yaml:"one_symbol_open"`
+}
+
+// OneSymbolOpenEnabled reports whether this strategy allows only one open symbol at a time.
+func (s StrategyConfig) OneSymbolOpenEnabled() bool {
+	return s.OneSymbolOpen != nil && *s.OneSymbolOpen
 }
 
 // IsEnabled reports whether the strategy should run (default true).
@@ -675,7 +683,8 @@ func defaultUSEquity() USEquityConfig {
 		Provider:    "yahoo",
 		Symbols:     []string{"SPY", "QQQ"},
 		LookbackMin: 15,
-		ReturnBPS:   12,
+		// Tightened 2026-11-04 with us_session one-symbol gate (was 12).
+		ReturnBPS:   18,
 		UseEMACross: &on,
 		EMAFast:     5,
 		EMASlow:     12,

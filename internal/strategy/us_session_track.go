@@ -124,6 +124,13 @@ func (s *USSessionTrack) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sign
 	if prev, ok := s.fired[m.Symbol]; ok && prev == bias {
 		return nil, nil
 	}
+	// Same-session same-bias stack guard: only one crypto symbol may arm per bias.
+	// Daemon one_symbol_open still enforces while a position is actually open.
+	for sym, prev := range s.fired {
+		if sym != m.Symbol && prev == bias {
+			return nil, nil
+		}
+	}
 
 	side := exchange.SideBuy
 	if bias == usstock.BiasShort {

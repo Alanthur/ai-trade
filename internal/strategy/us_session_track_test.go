@@ -81,6 +81,39 @@ func TestUSSessionTrackShortLead(t *testing.T) {
 	}
 }
 
+func TestUSSessionTrackNoSameBiasMultiSymbol(t *testing.T) {
+	s := NewUSSessionTrack(USSessionTrackConfig{CooldownSec: -1, LossCooldownSec: -1})
+	s.SetLead(usstock.LeadSnapshot{
+		SessionOpen: true, Bias: usstock.BiasLong, AvgReturnBPS: 20,
+	})
+	now := time.Now()
+	sigs, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "100000", EventTime: now,
+	})
+	if err != nil || len(sigs) != 1 {
+		t.Fatalf("btc sigs=%+v err=%v", sigs, err)
+	}
+	sigs2, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "ETHUSDT", Price: "3500", EventTime: now.Add(time.Second),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs2) != 0 {
+		t.Fatalf("want no ETH same-bias stack, got %+v", sigs2)
+	}
+	// Bias flip may arm the other symbol.
+	s.SetLead(usstock.LeadSnapshot{
+		SessionOpen: true, Bias: usstock.BiasShort, AvgReturnBPS: -20,
+	})
+	sigs3, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "ETHUSDT", Price: "3500", EventTime: now.Add(2 * time.Second),
+	})
+	if err != nil || len(sigs3) != 1 || sigs3[0].Side != exchange.SideSell {
+		t.Fatalf("eth flip sigs=%+v err=%v", sigs3, err)
+	}
+}
+
 func TestNewFromConfigUSSessionTrack(t *testing.T) {
 	s, err := NewFromConfig(config.StrategyConfig{Name: "us_session_track", Qty: "0.001", Leverage: 100})
 	if err != nil {
