@@ -1,9 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 01:00 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.19.5 us-session-tighten (2026-11-04): keep us_session_track enabled but safer —
-# one_symbol_open (no BTC+ETH same-window stack), lower notional/day-loss, stronger SPY/QQQ
-# return_bps. Prior 0.19.4: range off, reject_against_bias, donch/tick caps, hysteresis,
-# charts off, auto_reset. No PnL guarantees.
+# v0.19.6 ema-tick-cap (2026-11-05): after 11/04 loss center shifted to ema_cross / tick_momentum —
+# per-strategy notional+day-loss caps, tick one_symbol_open, us min_open matched to 1500 notional.
+# Prior 0.19.5: us one_symbol + 1500/30 + thresh 18bps. No PnL guarantees.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -133,9 +132,10 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 7
-    # 11/02 autopsy: cut single-leg stop USDT + trip day pause sooner (no win-rate claim).
-    max_notional_usdt: 3000
-    max_daily_loss_usdt: 40
+    # 11/04: further cut after −18.72 day + 23:43 BTC+ETH dual short (no win-rate claim).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
+    one_symbol_open: true
     tick_window: 28
     momentum_bps: 20
     cooldown_sec: 150
@@ -184,6 +184,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 7
+    # 11/04 worst leg ≈−48 (2×SL at ~3700–5700 notional inheriting global 6000).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 35
     fast_period: 12
     slow_period: 26
     cooldown_sec: 120
@@ -214,7 +217,8 @@ strategies:
   - name: us_session_track
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    # 11/04 RTH: 1500 notional made move≈3.07 < global-ish 7 → 0 open; keep 1500 cap, lower floor.
+    min_open_move_usdt: 3
     max_notional_usdt: 1500
     max_daily_loss_usdt: 30
     one_symbol_open: true

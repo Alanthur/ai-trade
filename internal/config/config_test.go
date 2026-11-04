@@ -96,6 +96,70 @@ us_equity:
 	}
 }
 
+func TestLoadEmaTickCapKnobs(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+strategies:
+  - name: ema_cross
+    qty: "0.001"
+    leverage: 100
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 35
+  - name: tick_momentum
+    qty: "0.001"
+    leverage: 100
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
+    one_symbol_open: true
+  - name: us_session_track
+    qty: "0.001"
+    leverage: 100
+    min_open_move_usdt: 3
+    max_notional_usdt: 1500
+    max_daily_loss_usdt: 30
+    one_symbol_open: true
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]StrategyConfig{}
+	for _, s := range EnabledStrategies(cfg) {
+		byName[s.Name] = s
+	}
+	ema, ok := byName["ema_cross"]
+	if !ok {
+		t.Fatal("missing ema_cross")
+	}
+	if ema.MaxNotionalFloor(cfg.Paper) != 2000 || ema.MaxDailyLossFloor(cfg.Paper) != 35 {
+		t.Fatalf("ema notional=%v day_loss=%v", ema.MaxNotionalFloor(cfg.Paper), ema.MaxDailyLossFloor(cfg.Paper))
+	}
+	tick, ok := byName["tick_momentum"]
+	if !ok {
+		t.Fatal("missing tick_momentum")
+	}
+	if tick.MaxNotionalFloor(cfg.Paper) != 2000 || tick.MaxDailyLossFloor(cfg.Paper) != 30 {
+		t.Fatalf("tick notional=%v day_loss=%v", tick.MaxNotionalFloor(cfg.Paper), tick.MaxDailyLossFloor(cfg.Paper))
+	}
+	if !tick.OneSymbolOpenEnabled() {
+		t.Fatal("want tick one_symbol_open")
+	}
+	us, ok := byName["us_session_track"]
+	if !ok {
+		t.Fatal("missing us_session_track")
+	}
+	if us.OpenMoveFloor(cfg.Paper) != 3 {
+		t.Fatalf("us min_open_move=%v want 3", us.OpenMoveFloor(cfg.Paper))
+	}
+	if us.MaxNotionalFloor(cfg.Paper) != 1500 {
+		t.Fatalf("us notional=%v", us.MaxNotionalFloor(cfg.Paper))
+	}
+}
+
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
 	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 12 ||

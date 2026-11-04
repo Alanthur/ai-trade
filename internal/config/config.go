@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.5-us-session-tighten"
+const Version = "0.19.6-ema-tick-cap"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
