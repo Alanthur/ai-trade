@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.6-ema-tick-cap"
+const Version = "0.19.7-us-session-loosen"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -314,7 +314,7 @@ type TimezoneConfig struct {
 type DaemonConfig struct {
 	// AutoTrade enables strategy → paper order routing (default true).
 	AutoTrade *bool `yaml:"auto_trade"`
-	// ReviewAt is local HH:MM for yesterday's review (default "01:00").
+	// ReviewAt is local HH:MM for yesterday's review (default "00:01").
 	ReviewAt string `yaml:"review_at"`
 	// QuotesPath is where latest quotes JSON is written.
 	QuotesPath string `yaml:"quotes_path"`
@@ -575,7 +575,7 @@ func Default() Root {
 		},
 		Daemon: DaemonConfig{
 			AutoTrade:             &auto,
-			ReviewAt:              "01:00",
+			ReviewAt:              "00:01",
 			QuotesPath:            "data/latest_quotes.json",
 			PaperDir:              "data/paper",
 			ReviewsDir:            "data/reviews",
@@ -683,8 +683,8 @@ func defaultUSEquity() USEquityConfig {
 		Provider:    "yahoo",
 		Symbols:     []string{"SPY", "QQQ"},
 		LookbackMin: 15,
-		// Tightened 2026-11-04 with us_session one-symbol gate (was 12).
-		ReturnBPS:   18,
+		// 11/04 tighten 12→18; 11/06 loosen 18→14 (not back to 12).
+		ReturnBPS:   14,
 		UseEMACross: &on,
 		EMAFast:     5,
 		EMASlow:     12,

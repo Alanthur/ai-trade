@@ -68,7 +68,7 @@ strategies:
     max_daily_loss_usdt: 30
     one_symbol_open: true
 us_equity:
-  return_bps: 18
+  return_bps: 14
 `
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -91,7 +91,7 @@ us_equity:
 	if s.MaxDailyLossFloor(cfg.Paper) != 30 {
 		t.Fatalf("max_daily_loss=%v", s.MaxDailyLossFloor(cfg.Paper))
 	}
-	if cfg.USEquity.ReturnBPS != 18 {
+	if cfg.USEquity.ReturnBPS != 14 {
 		t.Fatalf("return_bps=%v", cfg.USEquity.ReturnBPS)
 	}
 }
