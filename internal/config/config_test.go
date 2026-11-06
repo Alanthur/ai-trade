@@ -323,3 +323,58 @@ strategies:
 		t.Fatalf("strategy override: %+v", got)
 	}
 }
+
+func TestLoadExchangeDefaultsPaper(t *testing.T) {
+	cfg := Default()
+	if cfg.Exchange.Mode != "auto" {
+		t.Fatalf("mode=%s", cfg.Exchange.Mode)
+	}
+	if cfg.Exchange.LiveTradingEnabled {
+		t.Fatal("live_trading_enabled should default false")
+	}
+	if cfg.Exchange.Binance.APIKey != "" || cfg.Exchange.Binance.APISecret != "" {
+		t.Fatal("keys must be empty by default")
+	}
+	if cfg.Exchange.Binance.APIKeyEnv != "BINANCE_API_KEY" {
+		t.Fatalf("key env=%s", cfg.Exchange.Binance.APIKeyEnv)
+	}
+	// Also load repo default.yaml when present (cwd may be module root or package dir).
+	for _, p := range []string{"configs/default.yaml", "../../configs/default.yaml"} {
+		if _, err := os.Stat(p); err != nil {
+			continue
+		}
+		loaded, err := Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Exchange.LiveTradingEnabled || loaded.Exchange.Binance.APIKey != "" {
+			t.Fatalf("default.yaml must stay paper-safe: %+v", loaded.Exchange)
+		}
+		break
+	}
+}
+
+func TestLoadExchangeLiveLatchFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+exchange:
+  mode: auto
+  live_trading_enabled: true
+  binance:
+    api_key_env: BINANCE_API_KEY
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Exchange.LiveTradingEnabled {
+		t.Fatal("expected live_trading_enabled true")
+	}
+	if cfg.Exchange.Mode != "auto" {
+		t.Fatalf("mode=%s", cfg.Exchange.Mode)
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"ai-trade/internal/broker"
 	"ai-trade/internal/config"
 	"ai-trade/internal/console"
 	"ai-trade/internal/exchange"
@@ -59,13 +60,13 @@ type Options struct {
 	CompareNotes  string
 }
 
-// book is one strategy + its isolated paper engine/store.
+// book is one strategy + its isolated paper engine/store (+ execution broker).
 type book struct {
 	id     string
 	cfg    config.StrategyConfig
 	strat  strategy.Strategy
 	engine *paper.Engine
-	router *paper.Router
+	router exchange.OrderRouter // PaperBroker or BinanceLiveBroker
 	store  *paper.JSONStore
 
 	// dayPnL tracks calendar-day realized PnL for max_daily_loss_usdt pause.
@@ -86,6 +87,14 @@ type App struct {
 	books  []*book
 	pool   *risk.PoolGuard
 	loc    *time.Location
+
+	// Execution mode (paper default). Live uses shared Binance REST + per-book mirror.
+	execMode   broker.Mode
+	execReason string
+	execWarn   string
+	liveREST   *binance.REST
+	keySource  string
+	keyMasked  string
 
 	// Open-move gate (USDT); 0 disables. Smoke forces 0. Strategy YAML may override per book.
 	minOpenMove float64
@@ -144,6 +153,36 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("paper root: %w", err)
 	}
 
+	resolved, err := broker.Resolve(broker.ResolveInput{
+		Mode:               broker.ConfigMode(cfg.Exchange.Mode),
+		LiveTradingEnabled: cfg.Exchange.LiveTradingEnabled,
+		YAMLKey:            cfg.Exchange.Binance.APIKey,
+		YAMLSecret:         cfg.Exchange.Binance.APISecret,
+		EnvKeyName:         cfg.Exchange.Binance.APIKeyEnv,
+		EnvSecretName:      cfg.Exchange.Binance.APISecretEnv,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var liveREST *binance.REST
+	if resolved.Mode == broker.ModeLive {
+		liveREST, err = binance.NewREST(binance.RESTConfig{
+			APIKey:     resolved.Credentials.APIKey,
+			APISecret:  resolved.Credentials.APISecret,
+			UseTestnet: cfg.Exchange.Binance.UseTestnet,
+			Logger:     log,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("live REST client: %w", err)
+		}
+		// Auto-reset archives/resets paper books — dangerous alongside real orders.
+		if cfg.Paper.AutoResetEnabled() {
+			off := false
+			cfg.Paper.AutoResetOnBlock = &off
+			log.Warn("LIVE mode: forcing paper.auto_reset_on_block=false")
+		}
+	}
+
 	pool := risk.NewPoolGuard(risk.Config{
 		MaxDrawdownPct:  decimal.NewFromFloat(cfg.Risk.MaxDrawdownPct),
 		MaxLeverage:     cfg.Paper.MaxLeverage,
@@ -176,6 +215,9 @@ func New(opts Options) (*App, error) {
 		stopLossAbs = decimal.Zero
 		takeProfitAbs = decimal.Zero
 		log.Info("smoke: economic gates disabled (min_close/min_hold/min_open_move/stop/tp = 0)")
+		if resolved.Mode == broker.ModeLive {
+			return nil, fmt.Errorf("daemon: -smoke refuses LIVE mode (would place real orders)")
+		}
 	}
 
 	books := make([]*book, 0, len(strats))
@@ -224,12 +266,27 @@ func New(opts Options) (*App, error) {
 			}
 		}
 		pool.Add(id, engine.Account())
+
+		var router exchange.OrderRouter
+		if resolved.Mode == broker.ModeLive {
+			lb, err := broker.NewBinanceLiveBroker(broker.LiveConfig{
+				REST:   liveREST,
+				Engine: engine,
+				Log:    log,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("live broker %s: %w", id, err)
+			}
+			router = lb
+		} else {
+			router = broker.NewPaperBroker(engine)
+		}
 		books = append(books, &book{
 			id:     id,
 			cfg:    sc,
 			strat:  s,
 			engine: engine,
-			router: paper.NewRouter(engine),
+			router: router,
 			store:  store,
 		})
 	}
@@ -247,6 +304,12 @@ func New(opts Options) (*App, error) {
 		books:           books,
 		pool:            pool,
 		loc:             loc,
+		execMode:        resolved.Mode,
+		execReason:      resolved.Reason,
+		execWarn:        resolved.Warn,
+		liveREST:        liveREST,
+		keySource:       resolved.Credentials.Source,
+		keyMasked:       broker.MaskKey(resolved.Credentials.APIKey),
 		minOpenMove:     minOpenMove,
 		minEdgeBPS:      cfg.Paper.EdgeBPS(),
 		takeProfitBPS:   cfg.Paper.TakeProfitBPSFloor(),
@@ -398,6 +461,43 @@ func (a *App) strategyNames() string {
 	return strings.Join(names, ",")
 }
 
+// printExecutionBanner logs a clear PAPER vs LIVE startup line (keys masked).
+func (a *App) printExecutionBanner() {
+	mode := a.execMode
+	if mode == "" {
+		mode = broker.ModePaper
+	}
+	switch mode {
+	case broker.ModeLive:
+		testnet := ""
+		if a.cfg.Exchange.Binance.UseTestnet {
+			testnet = " testnet=true"
+		}
+		fmt.Printf("*** EXECUTION MODE: LIVE *** Binance USDT-M real orders%s key=%s source=%s latch=true\n",
+			testnet, a.keyMasked, a.keySource)
+		fmt.Printf("execution_reason=%s\n", a.execReason)
+		fmt.Printf("WARNING: multi-strategy books share one futures account — start with one strategy\n")
+		a.log.Warn("LIVE trading enabled",
+			"key_masked", a.keyMasked,
+			"key_source", a.keySource,
+			"reason", a.execReason,
+		)
+	default:
+		fmt.Printf("*** EXECUTION MODE: PAPER *** simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
+			a.keyMasked, a.keySource, a.cfg.Exchange.LiveTradingEnabled)
+		fmt.Printf("execution_reason=%s\n", a.execReason)
+		a.log.Info("PAPER trading mode",
+			"key_masked", a.keyMasked,
+			"key_source", a.keySource,
+			"reason", a.execReason,
+		)
+	}
+	if a.execWarn != "" {
+		fmt.Printf("execution_warn=%s\n", a.execWarn)
+		a.log.Warn(a.execWarn)
+	}
+}
+
 // minOpenMoveSummary lists each book's effective open-move floor (strategy override or paper).
 func (a *App) minOpenMoveSummary() string {
 	parts := make([]string, 0, len(a.books))
@@ -423,6 +523,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	fmt.Printf("ai-trade daemon %s\n", config.Version)
+	a.printExecutionBanner()
 	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
 		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
 		a.cfg.Daemon.AutoTradeEnabled(), a.cfg.Daemon.ReviewAt, a.cfg.Timezone.DayCut)

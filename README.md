@@ -1,10 +1,10 @@
 # ai-trade
 
-多资产交易系统（Go）。**一期**仅实现 Binance USDT-M 永续（BTCUSDT / ETHUSDT）的行情、模拟盘与复盘闭环；不上实盘，不接美股。
+多资产交易系统（Go）。**一期**实现 Binance USDT-M 永续（BTCUSDT / ETHUSDT）的行情、模拟盘与复盘闭环；可选实盘路径默认关闭。不接美股下单。
 
 前期以**高频纸交易**为主：并行多套短周期策略吃同一路活行情，日终复盘对比。这里的 HFT = **WS tick / aggTrade / 1m 短持仓纸交易**，**不是**交易所托管级超低延迟 HFT。
 
-可选：**新闻 + Polymarket 公开预测赔率** → 调整策略权重/仓位倍数，并在对齐时由 `poly_news` 开纸单。信号有延迟与噪声，**仅纸交易**，不下 Polymarket 真金，也不下 Binance 真单。
+可选：**新闻 + Polymarket 公开预测赔率** → 调整策略权重/仓位倍数，并在对齐时由 `poly_news` 开纸单。信号有延迟与噪声；Polymarket **不下**真金。Binance 真单须显式打开实盘开关并配置密钥（见下「启用 Binance 实盘」）。
 
 ## 唯一主入口（常驻进程）
 
@@ -142,11 +142,64 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 **诚实说明**：RSS/API 有分钟级延迟；关键词情绪很吵；Polymarket「上涨」类问题与永续方向并非一一对应。一期只用于纸交易实验，不要当实盘信号。
 
+
+## 启用 Binance 实盘（USDT-M）
+
+默认 **PAPER**（模拟盘）。实盘走 Binance USDT-M 永续 REST 签名下单；行情仍用现有公开 WebSocket。
+
+### 安全门槛（必须同时满足）
+
+1. `exchange.live_trading_enabled: true`（硬开关；**仅有 API Key 不够**）
+2. 非空 `BINANCE_API_KEY` + `BINANCE_API_SECRET`（**优先环境变量**；YAML `api_key`/`api_secret` 仅作后备，**切勿提交真实密钥**）
+3. `exchange.mode` 为 `auto` 或 `live`（`paper` 强制模拟，即使已配密钥）
+
+| `mode` | `live_trading_enabled` | 密钥 | 结果 |
+|--------|------------------------|------|------|
+| `auto`（默认） | `false` | 空 | **PAPER** |
+| `auto` | `false` | 有 | **PAPER** + 启动警告（拒绝因缺 latch） |
+| `auto` | `true` | 有 | **LIVE** |
+| `live` | `false` | 任意 | **启动失败**（拒绝） |
+| `live` | `true` | 空 | **启动失败** |
+| `paper` | 任意 | 任意 | **PAPER** |
+
+启动横幅会打印 `*** EXECUTION MODE: PAPER ***` 或 `*** EXECUTION MODE: LIVE ***`（密钥脱敏）。
+
+### 启用步骤（PowerShell）
+
+```powershell
+# 1) 本机用户/会话环境变量（不要写进 git / 不要粘贴到聊天）
+[System.Environment]::SetEnvironmentVariable("BINANCE_API_KEY", "YOUR_KEY", "User")
+[System.Environment]::SetEnvironmentVariable("BINANCE_API_SECRET", "YOUR_SECRET", "User")
+# 当前会话也可: $env:BINANCE_API_KEY="..."; $env:BINANCE_API_SECRET="..."
+
+# 2) configs/default.yaml
+# exchange:
+#   mode: auto
+#   live_trading_enabled: true   # 显式打开
+#   binance:
+#     api_key: ""                # 保持空；用环境变量
+#     api_secret: ""
+#     use_testnet: false         # 真要试可先 true（期货测试网）
+
+# 3) 建议先只开 1 个策略（多策略共用同一期货账户，仓位会互相踩）
+# 4) 重启
+.\scripts\start-aitrade.ps1
+# 确认日志出现 *** EXECUTION MODE: LIVE ***
+```
+
+关闭实盘：设 `live_trading_enabled: false` 或清空密钥，或 `mode: paper`，重启后应见 **PAPER**。
+
+实现要点：`PaperBroker` vs `BinanceLiveBroker`；策略代码不变。Live 下先过本地纸盘门控再发交易所市价单，并镜像到策略账本。LIVE 会强制关闭 `paper.auto_reset_on_block`。
+
 ## 配置键（`configs/default.yaml`）
 
 | 键 | 默认 | 说明 |
 |----|------|------|
 | `market.id` | `binance_usdm_mainnet_public` | 主网公开只读行情 |
+| `exchange.mode` | `auto` | `auto`\|`paper`\|`live`；空密钥 → PAPER |
+| `exchange.live_trading_enabled` | `false` | LIVE 硬开关；仅有密钥不够 |
+| `exchange.binance.api_key` / `api_secret` | 空 | 后备；优先 env `BINANCE_API_KEY` / `BINANCE_API_SECRET` |
+| `exchange.binance.use_testnet` | `false` | 期货测试网 REST |
 | `symbols` | `BTCUSDT`, `ETHUSDT` | 一期永续交易对 |
 | `paper.initial_equity_usdt` | `500` | **每个**策略纸账户初始资金 |
 | `paper.max_leverage` | `100` | 杠杆上限（风控仍强制总回撤） |
@@ -168,8 +221,8 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |
 | `risk.warn_drawdown_pct` | `12` | 回撤预警阈值 |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |
-| `daemon.auto_trade` | `true` | 策略信号自动路由到纸交易 |
-| `daemon.review_at` | `01:00` | 本地墙钟生成「昨天」复盘 |
+| `daemon.auto_trade` | `true` | 策略信号自动路由到执行层（纸盘或实盘） |
+| `daemon.review_at` | `00:01` | 本地墙钟生成「昨天」复盘 |
 | `daemon.paper_dir` | `data/paper` | 根目录；多策略为子目录 |
 | `strategies` | 先验 + 量化子集（默认约 9 本） | 非空则并行多账户；注释块可开满 11 |
 | `signals.enabled` | `true` | 总开关 |
@@ -208,7 +261,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 $env:CRYPTOPANIC_AUTH_TOKEN = "your_token"   # 可选；不设则用 RSS
 ```
 
-密钥：一期公有行情 + Polymarket 公开读 + 纯模拟盘；CryptoPanic 仅在选用其 API 时需要。
+密钥：公有行情 + Polymarket 公开读无需交易 Key；CryptoPanic / Binance 交易 Key 仅在启用对应功能时需要，用环境变量注入，勿提交仓库。
 
 ## 辅助命令（调试用）
 
@@ -243,11 +296,12 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 ```
 cmd/aitrade                  # ★ 唯一常驻入口
 cmd/ingest|paper|viewer|review   # 调试薄工具
-internal/daemon              # 进程编排：行情 + 多策略 + 信号 + 纸交易 + 01:00 调度
-internal/exchange            # Venue 接口；binance 实现；usstock 占位
+internal/daemon              # 进程编排：行情 + 多策略 + 信号 + 执行(纸/实) + 00:01 调度
+internal/exchange            # Venue 接口；binance 行情 WS + 签名 REST；usstock 占位
+internal/broker              # PaperBroker / BinanceLiveBroker 执行抽象
 internal/market              # Cache + JSON FileStore + 1m→5m BarAggregator
 internal/charts              # 纯 Go 蜡烛图 PNG（无 Chrome）
-internal/paper               # 模拟账户 / 撮合 / OrderRouter（fills 含 strategy_id）
+internal/paper               # 模拟账户 / 撮合（fills 含 strategy_id；LIVE 时作镜像账本）
 internal/risk                # 回撤 / 杠杆；PoolGuard 跨策略合计
 internal/signals/news        # NewsProvider（RSS / CryptoPanic / auto）
 internal/signals/polymarket  # Gamma 公开市场客户端
@@ -277,6 +331,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 开/平仓最低约 10 USDT 经济意义门槛（YAML 可配；`-smoke` 临时关闭）
 - [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
+- [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
 
 ### 重启常驻 daemon
 
@@ -293,7 +348,7 @@ go build -o aitrade.exe ./cmd/aitrade
 
 详细复盘与文献引用见 Project docs：`strategy-optimize-2026-10-26.md`。
 
-**明确不做（一期）**：实盘下单、Polymarket 真下单、美股、Testnet 真下单、LLM 摘要（可后续小钩子）、AI 训练、真·微秒级托管 HFT 基建。
+**明确不做（一期）**：默认实盘（须显式打开）、Polymarket 真下单、美股下单、LLM 摘要（可后续小钩子）、AI 训练、真·微秒级托管 HFT 基建。
 
 ## 许可与远程
 

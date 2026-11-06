@@ -10,12 +10,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.8-daily-log"
+const Version = "0.20.0-binance-live"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
 	Market   MarketConfig   `yaml:"market"`
 	Symbols  []string       `yaml:"symbols"`
+	// Exchange selects paper vs Binance USDT-M live execution (default auto → paper).
+	Exchange ExchangeConfig `yaml:"exchange"`
 	Paper    PaperConfig    `yaml:"paper"`
 	Risk     RiskConfig     `yaml:"risk"`
 	Timezone TimezoneConfig `yaml:"timezone"`
@@ -32,6 +34,28 @@ type Root struct {
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
 	Regime RegimeGatingConfig `yaml:"regime"`
+}
+
+// ExchangeConfig controls paper vs live order routing (Binance USDT-M).
+// Conservative default: mode=auto, live_trading_enabled=false, empty keys → PAPER.
+// Env BINANCE_API_KEY / BINANCE_API_SECRET win over YAML api_key / api_secret (keep secrets out of git).
+type ExchangeConfig struct {
+	// Mode: auto | paper | live (default auto).
+	Mode string `yaml:"mode"`
+	// LiveTradingEnabled is a hard safety latch; live requires this AND non-empty keys.
+	// Keys alone without this flag stay on paper (with a startup warning).
+	LiveTradingEnabled bool `yaml:"live_trading_enabled"`
+	Binance            BinanceKeysConfig `yaml:"binance"`
+}
+
+// BinanceKeysConfig holds optional YAML keys (prefer env) for USDT-M trading.
+type BinanceKeysConfig struct {
+	APIKey       string `yaml:"api_key"`
+	APISecret    string `yaml:"api_secret"`
+	APIKeyEnv    string `yaml:"api_key_env"`    // default BINANCE_API_KEY
+	APISecretEnv string `yaml:"api_secret_env"` // default BINANCE_API_SECRET
+	// UseTestnet forces futures testnet REST hosts when true.
+	UseTestnet bool `yaml:"use_testnet"`
 }
 
 // RegimeGatingConfig is the central market-regime engine (default refresh 60s).
@@ -118,6 +142,21 @@ func (u USEquityConfig) EMACrossEnabled() bool {
 type MarketConfig struct {
 	// ID e.g. binance_usdm_mainnet_public
 	ID string `yaml:"id"`
+}
+
+// defaultExchange returns conservative paper-first exchange settings.
+func defaultExchange() ExchangeConfig {
+	return ExchangeConfig{
+		Mode:               "auto",
+		LiveTradingEnabled: false,
+		Binance: BinanceKeysConfig{
+			APIKey:       "",
+			APISecret:    "",
+			APIKeyEnv:    "BINANCE_API_KEY",
+			APISecretEnv: "BINANCE_API_SECRET",
+			UseTestnet:   false,
+		},
+	}
 }
 
 type PaperConfig struct {
@@ -542,8 +581,9 @@ func (d DaemonConfig) AutoTradeEnabled() bool {
 func Default() Root {
 	auto := true
 	return Root{
-		Market:  MarketConfig{ID: "binance_usdm_mainnet_public"},
-		Symbols: []string{"BTCUSDT", "ETHUSDT"},
+		Market:   MarketConfig{ID: "binance_usdm_mainnet_public"},
+		Symbols:  []string{"BTCUSDT", "ETHUSDT"},
+		Exchange: defaultExchange(),
 		Paper: PaperConfig{
 			InitialEquityUSDT:           500,
 			MaxLeverage:                 100,
@@ -804,6 +844,7 @@ func mergeRoot(base, overlay Root) Root {
 	if len(overlay.Symbols) > 0 {
 		out.Symbols = overlay.Symbols
 	}
+	out.Exchange = mergeExchange(out.Exchange, overlay.Exchange)
 	if overlay.Paper.InitialEquityUSDT != 0 {
 		out.Paper.InitialEquityUSDT = overlay.Paper.InitialEquityUSDT
 	}
@@ -906,6 +947,35 @@ func mergeRoot(base, overlay Root) Root {
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	return out
+}
+
+func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
+	out := base
+	if overlay.Mode != "" {
+		out.Mode = overlay.Mode
+	}
+	// LiveTradingEnabled is bool; honor explicit true, and false when mode/binance block present.
+	if overlay.Mode != "" || overlay.LiveTradingEnabled || overlay.Binance.APIKey != "" ||
+		overlay.Binance.APISecret != "" || overlay.Binance.APIKeyEnv != "" ||
+		overlay.Binance.APISecretEnv != "" || overlay.Binance.UseTestnet {
+		out.LiveTradingEnabled = overlay.LiveTradingEnabled
+	}
+	if overlay.Binance.APIKey != "" {
+		out.Binance.APIKey = overlay.Binance.APIKey
+	}
+	if overlay.Binance.APISecret != "" {
+		out.Binance.APISecret = overlay.Binance.APISecret
+	}
+	if overlay.Binance.APIKeyEnv != "" {
+		out.Binance.APIKeyEnv = overlay.Binance.APIKeyEnv
+	}
+	if overlay.Binance.APISecretEnv != "" {
+		out.Binance.APISecretEnv = overlay.Binance.APISecretEnv
+	}
+	if overlay.Binance.UseTestnet {
+		out.Binance.UseTestnet = true
+	}
 	return out
 }
 
@@ -1109,6 +1179,7 @@ func applyDefaults(cfg *Root) {
 	if len(cfg.Symbols) == 0 {
 		cfg.Symbols = []string{"BTCUSDT", "ETHUSDT"}
 	}
+	applyExchangeDefaults(&cfg.Exchange)
 	if cfg.Paper.InitialEquityUSDT == 0 {
 		cfg.Paper.InitialEquityUSDT = 500
 	}
@@ -1205,6 +1276,19 @@ func applyDefaults(cfg *Root) {
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
 	applyRegimeDefaults(&cfg.Regime)
+}
+
+func applyExchangeDefaults(e *ExchangeConfig) {
+	def := defaultExchange()
+	if strings.TrimSpace(e.Mode) == "" {
+		e.Mode = def.Mode
+	}
+	if e.Binance.APIKeyEnv == "" {
+		e.Binance.APIKeyEnv = def.Binance.APIKeyEnv
+	}
+	if e.Binance.APISecretEnv == "" {
+		e.Binance.APISecretEnv = def.Binance.APISecretEnv
+	}
 }
 
 func applyRegimeDefaults(r *RegimeGatingConfig) {
