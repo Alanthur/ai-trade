@@ -13,14 +13,14 @@ cd E:\myproject\ai-trade
 go mod tidy
 go build ./...
 
-# 启动 daemon：主网公开 WS + 多策略自动模拟下单 + 信号轮询 + 本地时区每天 01:00 生成「昨天」复盘
+# 启动 daemon：主网公开 WS + 多策略自动模拟下单 + 信号轮询 + 本地时区每天 00:01 生成「昨天」复盘
 go run ./cmd/aitrade
 # 优雅退出：Ctrl+C / SIGTERM（Windows 关控制台尽量处理）→ 停 WS/策略/图表/信号轮询、刷纸交易 JSONL → 约 12s 超时强退；成功时打印「程序成功退出」
 
 # 不必等到凌晨 1 点：立刻生成昨天复盘，然后继续常驻
 go run ./cmd/aitrade -review-now
 
-# 调度冒烟：走一遍「昨天复盘」路径后退出（不等 01:00）
+# 调度冒烟：走一遍「昨天复盘」路径后退出（不等 00:01）
 go run ./cmd/aitrade -smoke-schedule
 
 # 端到端冒烟：等活行情 mark → 每策略开+平纸单 → 写昨天复盘 → 退出
@@ -42,7 +42,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 2. **模拟盘**：可替换短周期策略并行跑；每策略独立纸账户（`data/paper/<strategy_id>/`），成交带 `strategy_id`
 3. **信号（可选）**：后台轮询新闻 RSS/CryptoPanic + Polymarket Gamma；写入 `data/signals/`；steering 调整权重/仓位；不阻塞 WS
 4. **风控**：全局资金池回撤 ≤20% + 杠杆上限（跨策略合计）+ **最低 ~10 USDT 开仓波动 / 平仓盈亏门槛**（小波动不开；微利不平）
-5. **复盘**：本地时区每天 **01:00** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
+5. **复盘**：本地时区每天 **00:01** 生成**上一自然日**报告（含按策略拆分 + 新闻/Polymarket 转向快照）到 `data/reviews/`
 6. **5m 图**：1m/tick 只折进临时 OHLC；本地时区每 **2h** 在窗口结束 **:01** 出图（如 17:01→15:00–17:00，约 24 根同图）到 `data/charts/`（纯 Go）
 
 ### 开仓波动门槛与平仓 PnL 门槛（默认 10 USDT）
