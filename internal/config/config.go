@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.19.7-us-session-loosen"
+const Version = "0.19.8-daily-log"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

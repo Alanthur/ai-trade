@@ -282,11 +282,14 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 
 ```powershell
 # 开发者/Agent 改完后应自动停旧进程并后台拉起；手动等价：
-go build ./...
-# 按命令行匹配结束旧 aitrade / go run ./cmd/aitrade（勿误杀无关 go）
-go run ./cmd/aitrade -config configs/default.yaml
-# 日志可重定向：*> data/aitrade.log
+.\scripts\start-aitrade.ps1
+# 或：
+go build -o aitrade.exe ./cmd/aitrade
+# 按命令行匹配结束旧 aitrade（勿误杀无关 go）
+.\aitrade.exe -config configs/default.yaml
 ```
+
+日志由进程内按**本地日历日**写入 `data/aitrade-YYYY-MM-DD.log`（日切时区同 `timezone.day_cut`，默认本机 local / 可用 Asia/Shanghai），跨日或启动发现日期变化时自动滚到新文件，并删除超过**最近 3 天**的旧日志。stdout/stderr（含 TRADE 行）会 tee 进当日文件，**不要**再 `>> data/aitrade.log`。
 
 详细复盘与文献引用见 Project docs：`strategy-optimize-2026-10-26.md`。
 

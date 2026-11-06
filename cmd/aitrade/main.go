@@ -15,6 +15,8 @@ import (
 	"ai-trade/internal/config"
 	"ai-trade/internal/console"
 	"ai-trade/internal/daemon"
+	"ai-trade/internal/logging"
+	"ai-trade/internal/summary"
 )
 
 func main() {
@@ -35,8 +37,27 @@ func main() {
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)
 
+	loc, locErr := summary.ResolveLocation(cfg.Timezone.DayCut)
+	if locErr != nil {
+		fmt.Fprintf(os.Stderr, "timezone: %v\n", locErr)
+		os.Exit(1)
+	}
+	daily, err := logging.OpenDaily("data", logging.DefaultPrefix, loc, logging.DefaultRetainDays)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "daily log: %v\n", err)
+		os.Exit(1)
+	}
+	defer daily.Close()
+	restoreStd, err := logging.TeeStdStreams(daily)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tee std: %v\n", err)
+		os.Exit(1)
+	}
+	defer restoreStd()
+
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
+	log.Info("daily log ready", "path", daily.Path(), "retain_days", logging.DefaultRetainDays, "tz", loc.String())
 
 	opts := daemon.Options{
 		Config:         cfg,
