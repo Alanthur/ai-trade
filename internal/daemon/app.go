@@ -1080,6 +1080,20 @@ func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
 		mult = 1
 	}
 	scale := w * mult
+	// Soft path when reject_against_bias=false: against-bias opens keep going but
+	// shrink to size_mult_min (sample-gather without full-size fight-the-steer).
+	againstNote := ""
+	if !sig.ReduceOnly && !a.cfg.Signals.Steering.RejectAgainstBiasEnabled() &&
+		steering.ConflictsOpen(dec.Bias, sig.Side) {
+		min := a.cfg.Signals.Steering.SizeMultMin
+		if min <= 0 {
+			min = 0.4
+		}
+		if scale > min {
+			scale = min
+		}
+		againstNote = " against-soft"
+	}
 	if scale <= 0 {
 		sig.ReduceOnly = true
 		sig.Reason = sig.Reason + " [steering weight=0]"
@@ -1088,7 +1102,7 @@ func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
 	if scale != 1 && sig.Qty != "" {
 		if q, err := decimal.NewFromString(sig.Qty); err == nil {
 			sig.Qty = q.Mul(decimal.NewFromFloat(scale)).String()
-			sig.Reason = fmt.Sprintf("%s [steer x%.2f bias=%s]", sig.Reason, scale, dec.Bias)
+			sig.Reason = fmt.Sprintf("%s [steer x%.2f bias=%s%s]", sig.Reason, scale, dec.Bias, againstNote)
 		}
 	}
 	return sig

@@ -162,7 +162,7 @@ strategies:
 
 func TestPaperPnLGateDefaults(t *testing.T) {
 	cfg := Default()
-	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 12 ||
+	if cfg.Paper.CloseAbsPnLFloor() != 10 || cfg.Paper.OpenMoveFloor() != 8 ||
 		cfg.Paper.OpenTargetPnL() != 0 || cfg.Paper.EdgeBPS() != 18 {
 		t.Fatalf("defaults close=%v move=%v target=%v edge=%v",
 			cfg.Paper.CloseAbsPnLFloor(), cfg.Paper.OpenMoveFloor(),

@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.20.0-binance-live"
+	const Version = "0.20.1-entry-loosen-sample"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -172,7 +172,7 @@ type PaperConfig struct {
 	// MinHoldSec: block ALL closes until position held this many seconds (default 60; 0 disables).
 	// No emergency stop before min hold except optional hard liquidation (not implemented in paper).
 	MinHoldSec *int `yaml:"min_hold_sec"`
-	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 12; 0 disables).
+	// MinOpenMoveUSDT: size open qty so move_usdt >= this within book margin×leverage (default 8; 0 disables).
 	MinOpenMoveUSDT *float64 `yaml:"min_open_move_usdt"`
 	// MinOpenTargetPnLUSDT: optional soft size-up within margin so qty*mark*(min_edge_bps/1e4) >= this
 	// (default 0 = off; prefer min_open_move_usdt). Legacy AT-11 size-up key.
@@ -259,12 +259,12 @@ func (p PaperConfig) CloseAbsPnLFloor() float64 {
 	return 10
 }
 
-// OpenMoveFloor returns the open-move gate in USDT (default 12; 0 disables).
+// OpenMoveFloor returns the open-move gate in USDT (default 8; 0 disables).
 func (p PaperConfig) OpenMoveFloor() float64 {
 	if p.MinOpenMoveUSDT != nil {
 		return *p.MinOpenMoveUSDT
 	}
-	return 12
+	return 8
 }
 
 // OpenTargetPnL returns the optional soft size-up target in USDT (default 0 = off).
@@ -439,12 +439,14 @@ type SteeringConfig struct {
 	SizeMultMin float64 `yaml:"size_mult_min"`
 	SizeMultMax float64 `yaml:"size_mult_max"`
 	AlignBoost float64 `yaml:"align_boost"`
-	// RejectAgainstBias skips new opens whose side fights a clear long/short bias
-	// (bias=short + buy, or bias=long + sell). Neutral bias never rejects. nil → true.
+	// RejectAgainstBias hard-skips opens that fight a clear long/short bias
+	// (bias=short + buy, or bias=long + sell). Neutral never rejects.
+	// 11/10 default false → soft size damp via steerSignal × size_mult_min; nil fallback still true.
 	RejectAgainstBias *bool `yaml:"reject_against_bias"`
 }
 
-// RejectAgainstBiasEnabled reports whether opposite-bias opens are skipped (default true).
+// RejectAgainstBiasEnabled reports whether opposite-bias opens are hard-skipped.
+// Explicit default in Default() is false (soft damp); nil fallback remains true for legacy overlays.
 func (s SteeringConfig) RejectAgainstBiasEnabled() bool {
 	if s.RejectAgainstBias == nil {
 		return true
@@ -591,7 +593,7 @@ func Default() Root {
 			SlippageBPS:                 4,
 			MinCloseAbsPnLUSDT:          float64Ptr(10),
 			MinHoldSec:                  intPtr(120),
-			MinOpenMoveUSDT:             float64Ptr(12),
+			MinOpenMoveUSDT:             float64Ptr(8),
 			MinOpenTargetPnLUSDT:        float64Ptr(0),
 			MinEdgeBPS:                  float64Ptr(18),
 			MaxNotionalUSDT:             float64Ptr(6000),
@@ -723,8 +725,8 @@ func defaultUSEquity() USEquityConfig {
 		Provider:    "yahoo",
 		Symbols:     []string{"SPY", "QQQ"},
 		LookbackMin: 15,
-		// 11/04 tighten 12→18; 11/06 loosen 18→14 (not back to 12).
-		ReturnBPS:   14,
+		// 11/04 tighten 12→18; 11/06 loosen 18→14; 11/10 sample-gather 14→12.
+		ReturnBPS:   12,
 		UseEMACross: &on,
 		EMAFast:     5,
 		EMASlow:     12,
@@ -774,7 +776,8 @@ func defaultSignals() SignalsConfig {
 			SizeMultMin:       0.4,
 			SizeMultMax:       1.0,
 			AlignBoost:        0.2,
-			RejectAgainstBias: &on,
+			// 11/10 sample-gather: soft size damp (steerSignal × size_mult_min) instead of hard skip.
+			RejectAgainstBias: boolPtr(false),
 		},
 	}
 }
@@ -1199,7 +1202,7 @@ func applyDefaults(cfg *Root) {
 		cfg.Paper.MinHoldSec = intPtr(120)
 	}
 	if cfg.Paper.MinOpenMoveUSDT == nil {
-		cfg.Paper.MinOpenMoveUSDT = float64Ptr(12)
+		cfg.Paper.MinOpenMoveUSDT = float64Ptr(8)
 	}
 	if cfg.Paper.MinOpenTargetPnLUSDT == nil {
 		cfg.Paper.MinOpenTargetPnLUSDT = float64Ptr(0)

@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.20.0 binance-live (2026-11-07): optional Binance USDT-M live path behind live_trading_enabled.
-# Prior 0.19.8 daily-log; 0.19.7 us-session-loosen (return_bps 14, review_at 00:01).
+# v0.20.1 entry-loosen-sample (2026-11-10): modest open-gate loosen for sample gathering (PAPER).
+# Prior 0.20.0 binance-live; 0.19.8 daily-log; 0.19.7 us-session-loosen.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -44,8 +44,9 @@ paper:
   # Keep 0 unless you explicitly want an abs USDT override alongside bps.
   stop_loss_abs_pnl_usdt: 0
   take_profit_abs_pnl_usdt: 0
-  # Global fallback (reversion inherits). Trend/breakout strategies override to 7 below.
-  min_open_move_usdt: 12
+  # Global fallback (reversion inherits). Trend/breakout strategies override to 5 below.
+  # 11/10 sample-gather: reversion floor 12→8.
+  min_open_move_usdt: 8
   min_open_target_pnl_usdt: 0
   # Edge proxy must clear taker RT (~8bp fee + ~8bp slip). Was 12 — too close to cost floor.
   min_edge_bps: 18
@@ -84,6 +85,7 @@ daemon:
 # Central regime engine: recompute every refresh_sec (default 60). Allow/deny updates only on
 # confirmed commit (confirm_refreshes consecutive matches). Prefer block-new-opens.
 # Dead-zone keeps previous (B1); Schmitt score_enter/exit (B3). A1/A2: wider sep, lower poly weight.
+# 11/10: keep hard allowlist (no soft-weight path); starve mitigation via min_open / steer soft only.
 regime:
   enabled: true
   refresh_sec: 60
@@ -132,19 +134,19 @@ regime:
 # Multi-strategy concurrent paper books.
 # rsi_reversion re-enabled; central regime allowlist restricts opens to ranging.
 # min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
-#   trend/breakout family → 7 (sample in trend windows); reversion → 12 (stricter fee gate).
+#   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
 # To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend.
 strategies:
   - name: ma_crossover
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     # 11/04: further cut after −18.72 day + 23:43 BTC+ETH dual short (no win-rate claim).
     max_notional_usdt: 2000
     max_daily_loss_usdt: 30
@@ -156,7 +158,7 @@ strategies:
   - name: mean_reversion
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 12
+    min_open_move_usdt: 8
     mark_window: 45
     reversion_bps: 30
     cooldown_sec: 180
@@ -168,7 +170,7 @@ strategies:
     enabled: false
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     max_notional_usdt: 3000
     max_daily_loss_usdt: 40
     range_bars: 20
@@ -178,14 +180,14 @@ strategies:
   - name: poly_news
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
   # --- quant pack ---
   # Re-enabled: opens only when central regime=ranging (mismatch → skip, strategy stays loaded).
   - name: rsi_reversion
     enabled: true
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 12
+    min_open_move_usdt: 8
     rsi_period: 14
     rsi_oversold: 25
     rsi_overbought: 75
@@ -196,7 +198,7 @@ strategies:
   - name: ema_cross
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     # 11/04 worst leg ≈−48 (2×SL at ~3700–5700 notional inheriting global 6000).
     max_notional_usdt: 2000
     max_daily_loss_usdt: 35
@@ -207,7 +209,7 @@ strategies:
   - name: macd_cross
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     macd_fast: 12
     macd_slow: 26
     macd_signal: 9
@@ -217,7 +219,7 @@ strategies:
   - name: donchian_breakout
     qty: "0.001"
     leverage: 100
-    min_open_move_usdt: 7
+    min_open_move_usdt: 5
     max_notional_usdt: 3000
     max_daily_loss_usdt: 40
     donchian_period: 20
@@ -230,8 +232,8 @@ strategies:
   - name: us_session_track
     qty: "0.001"
     leverage: 100
-    # 11/04 RTH: 1500 notional made move≈3.07 < global-ish 7 → 0 open; keep 1500 cap, lower floor.
-    min_open_move_usdt: 3
+    # 11/10 sample-gather: floor 3→2 (still under 1500 notional cap).
+    min_open_move_usdt: 2
     max_notional_usdt: 1500
     max_daily_loss_usdt: 30
     one_symbol_open: true
@@ -241,7 +243,7 @@ strategies:
   # - name: bollinger_bounce
   #   qty: "0.001"
   #   leverage: 100
-  #   min_open_move_usdt: 12
+  #   min_open_move_usdt: 8
   #   boll_period: 20
   #   boll_std_dev: 2
   #   min_bandwidth: 0.006
@@ -250,7 +252,7 @@ strategies:
   # - name: supertrend
   #   qty: "0.001"
   #   leverage: 100
-  #   min_open_move_usdt: 7
+  #   min_open_move_usdt: 5
   #   supertrend_period: 10
   #   supertrend_mult: 3
   #   cooldown_sec: 120
@@ -279,9 +281,9 @@ signals:
     size_mult_min: 0.4
     size_mult_max: 1.0
     align_boost: 0.2
-    # Skip new opens whose side fights a clear long/short bias (neutral → allow both).
-    # Note: log "steer x1.37" is weight*size_mult; size_mult_max only caps the size term.
-    reject_against_bias: true
+    # 11/10 sample-gather: soft size damp (×size_mult_min) instead of hard skip against bias.
+    # Regime allowlist stays hard reject (no soft-weight path).
+    reject_against_bias: false
 
 # 5m OHLC aggregation stays on for regime/strategies (in-memory + optional persist_dir).
 # PNG chart scheduler/renderer is OFF for now (enabled: false) — no every-2h :01 PNGs.
@@ -303,8 +305,8 @@ us_equity:
   provider: yahoo
   symbols: [SPY, QQQ]
   lookback_min: 15
-  # 11/04 raised 12→18; 11/06 loosen 18→14 (not back to 12) — slightly more RTH opens, still filters noise.
-  return_bps: 14
+  # 11/04 raised 12→18; 11/06 loosen 18→14; 11/10 sample-gather 14→12.
+  return_bps: 12
   use_ema_cross: true
   ema_fast: 5
   ema_slow: 12
