@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-	const Version = "0.20.1-entry-loosen-sample"
+const Version = "0.21.0-inverse-losers"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -18,6 +18,8 @@ type Root struct {
 	Symbols  []string       `yaml:"symbols"`
 	// Exchange selects paper vs Binance USDT-M live execution (default auto → paper).
 	Exchange ExchangeConfig `yaml:"exchange"`
+	// Execution holds cross-cutting open/exit toggles (invert losers, etc.).
+	Execution ExecutionConfig `yaml:"execution"`
 	Paper    PaperConfig    `yaml:"paper"`
 	Risk     RiskConfig     `yaml:"risk"`
 	Timezone TimezoneConfig `yaml:"timezone"`
@@ -34,6 +36,13 @@ type Root struct {
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
 	Regime RegimeGatingConfig `yaml:"regime"`
+}
+
+// ExecutionConfig holds cross-cutting execution semantics shared by paper/live routers.
+type ExecutionConfig struct {
+	// InvertSignal flips open side (buy↔sell) and mirrors TP/SL for EVERY strategy.
+	// Prefer per-strategy invert_signals for selective loser-as-contrarian mode.
+	InvertSignal bool `yaml:"invert_signal"`
 }
 
 // ExchangeConfig controls paper vs live order routing (Binance USDT-M).
@@ -532,11 +541,32 @@ type StrategyConfig struct {
 	// OneSymbolOpen: when true, reject a new open if this book already holds any other symbol.
 	// Used by us_session_track to block BTC+ETH same-window stacks (nil/false = off).
 	OneSymbolOpen *bool `yaml:"one_symbol_open"`
+	// InvertSignals: treat this strategy as a contrarian indicator — flip open side
+	// (buy↔sell) and mirror exit thresholds (paper stop_loss_bps ↔ take_profit_bps,
+	// and abs stop ↔ abs TP when set). nil/false = normal direction. OR'd with
+	// execution.invert_signal. First-pass: mark recent autopsy loss leaders statically;
+	// future: auto-list from rolling review stats.
+	InvertSignals *bool `yaml:"invert_signals"`
 }
 
 // OneSymbolOpenEnabled reports whether this strategy allows only one open symbol at a time.
 func (s StrategyConfig) OneSymbolOpenEnabled() bool {
 	return s.OneSymbolOpen != nil && *s.OneSymbolOpen
+}
+
+// InvertSignalsEnabled reports whether this strategy flips side + mirrors TP/SL.
+// Global execution.invert_signal forces all strategies; else honor per-strategy flag.
+func (s StrategyConfig) InvertSignalsEnabled(exec ExecutionConfig) bool {
+	if exec.InvertSignal {
+		return true
+	}
+	return s.InvertSignals != nil && *s.InvertSignals
+}
+
+// MirrorExitThresholds swaps stop/take-profit levels for invert mode
+// (原止损→我们止盈, 原止盈→我们止损).
+func MirrorExitThresholds(stop, take float64) (mirroredStop, mirroredTake float64) {
+	return take, stop
 }
 
 // IsEnabled reports whether the strategy should run (default true).
@@ -636,24 +666,28 @@ func Default() Root {
 				FastPeriod: 8, SlowPeriod: 34,
 			},
 			{
+				// 11/10 autopsy loss leader → invert (contrarian) for PAPER sample.
 				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
+				InvertSignals: boolPtr(true),
 				TickWindow: 28, MomentumBPS: 20, CooldownSec: 150, LossCooldownSec: 300,
 			},
 			{
+				// 11/10 autopsy loss leader → invert.
 				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
+				InvertSignals: boolPtr(true),
 				MarkWindow: 45, ReversionBPS: 30, CooldownSec: 180, LossCooldownSec: 360,
 			},
 			{
-				Name: "range_breakout", Qty: "0.001", Leverage: 100,
+				// Re-enabled 11/11 (was config-disabled to decorrelate vs donchian).
+				Name: "range_breakout", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
 				RangeBars: 20, BreakoutBPS: 14, CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				Name: "poly_news", Qty: "0.001", Leverage: 100,
 			},
-			// Quant pack (open-source inspired). Sensible subset enabled by default;
-			// uncomment bollinger_bounce / supertrend in YAML to enable all six.
+			// Quant pack: full six enabled (rsi/ema/macd/donch + bollinger + supertrend).
 			{
-				// Re-enabled 11-01: central regime gate only allows opens in ranging (not permanently killed).
+				// Winner / ranging gate — keep normal direction (no invert).
 				Name: "rsi_reversion", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
 				RSIPeriod: 14, RSIOversold: 25, RSIOverbought: 75,
 				UseSlowMAFilter: true, SlowMAPeriod: 50,
@@ -664,7 +698,9 @@ func Default() Root {
 				FastPeriod: 12, SlowPeriod: 26, CooldownSec: 120, LossCooldownSec: 180,
 			},
 			{
+				// 11/10 autopsy worst single leg → invert.
 				Name: "macd_cross", Qty: "0.001", Leverage: 100,
+				InvertSignals: boolPtr(true),
 				MACDFast: 12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
@@ -673,7 +709,17 @@ func Default() Root {
 				DonchianPeriod: 20, BreakoutBPS: 12, CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
-				// US RTH lead (Yahoo SPY/QQQ, no key) → crypto paper only; idle outside session.
+				Name: "bollinger_bounce", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				BollPeriod: 20, BollStdDev: 2, MinBandwidth: 0.006,
+				CooldownSec: 120, LossCooldownSec: 240,
+			},
+			{
+				Name: "supertrend", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				SuperTrendPeriod: 10, SuperTrendMult: 3,
+				CooldownSec: 120, LossCooldownSec: 180,
+			},
+			{
+				// 11/10 winner — keep normal direction (no invert).
 				Name: "us_session_track", Qty: "0.001", Leverage: 100,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
@@ -950,6 +996,10 @@ func mergeRoot(base, overlay Root) Root {
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	// InvertSignal is bool; honor explicit true from overlay (default remains false).
+	if overlay.Execution.InvertSignal {
+		out.Execution.InvertSignal = true
+	}
 	return out
 }
 

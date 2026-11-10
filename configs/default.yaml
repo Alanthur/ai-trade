@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.20.1 entry-loosen-sample (2026-11-10): modest open-gate loosen for sample gathering (PAPER).
-# Prior 0.20.0 binance-live; 0.19.8 daily-log; 0.19.7 us-session-loosen.
+# v0.21.0 inverse-losers (2026-11-11): re-enable all strategies; invert 11/10 loss leaders (PAPER).
+# Prior 0.20.1 entry-loosen-sample; 0.20.0 binance-live; 0.19.8 daily-log.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -24,6 +24,12 @@ exchange:
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
     use_testnet: false
+
+# Cross-cutting execution toggles (paper/live shared semantics).
+# Prefer per-strategy invert_signals for selective loser-as-contrarian mode.
+# Future: auto-list from rolling review stats; first pass = static autopsy list.
+execution:
+  invert_signal: false       # true = flip ALL strategies (side + mirror TP/SL)
 
 paper:
   # Each enabled strategy gets its own paper book with this initial equity
@@ -132,10 +138,11 @@ regime:
     unknown: []
 
 # Multi-strategy concurrent paper books.
-# rsi_reversion re-enabled; central regime allowlist restricts opens to ranging.
+# 11/11: ALL strategies enabled (incl. range_breakout + full quant pack).
+# invert_signals: flip open side + mirror TP/SL (原止损↔我们止盈). Static list from 11/10 autopsy
+# (tick_momentum / macd_cross / mean_reversion). Winners (rsi / us) stay normal.
 # min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
 #   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
-# To enable ALL six quant strategies, uncomment bollinger_bounce + supertrend.
 strategies:
   - name: ma_crossover
     qty: "0.001"
@@ -147,6 +154,8 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
+    # 11/10 loss leader (multi-SL → day pause) → contrarian invert.
+    invert_signals: true
     # 11/04: further cut after −18.72 day + 23:43 BTC+ETH dual short (no win-rate claim).
     max_notional_usdt: 2000
     max_daily_loss_usdt: 30
@@ -159,15 +168,15 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
+    # 11/10 loss leader (against-soft multi-SL) → contrarian invert.
+    invert_signals: true
     mark_window: 45
     reversion_bps: 30
     cooldown_sec: 180
     loss_cooldown_sec: 360
-  # Decorrelate breakout family (11/02): donch≈range four mirrored stacks ≈80% of day PnL.
-  # Choice: disable range_breakout (config-only) rather than pool mutex — simplest, reversible.
-  # Caps below apply if re-enabled later.
+  # 11/11: re-enabled (was off since 11/02 decorrelate vs donchian). Normal direction.
   - name: range_breakout
-    enabled: false
+    enabled: true
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -181,8 +190,8 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
-  # --- quant pack ---
-  # Re-enabled: opens only when central regime=ranging (mismatch → skip, strategy stays loaded).
+  # --- quant pack (all six on) ---
+  # Winner / ranging-gated — keep normal direction (no invert).
   - name: rsi_reversion
     enabled: true
     qty: "0.001"
@@ -210,6 +219,8 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
+    # 11/10 worst single SL (−26.49) → contrarian invert.
+    invert_signals: true
     macd_fast: 12
     macd_slow: 26
     macd_signal: 9
@@ -226,8 +237,27 @@ strategies:
     breakout_bps: 12
     cooldown_sec: 180
     loss_cooldown_sec: 300
+  - name: bollinger_bounce
+    enabled: true
+    qty: "0.001"
+    leverage: 100
+    min_open_move_usdt: 8
+    boll_period: 20
+    boll_std_dev: 2
+    min_bandwidth: 0.006
+    cooldown_sec: 120
+    loss_cooldown_sec: 240
+  - name: supertrend
+    enabled: true
+    qty: "0.001"
+    leverage: 100
+    min_open_move_usdt: 5
+    supertrend_period: 10
+    supertrend_mult: 3
+    cooldown_sec: 120
+    loss_cooldown_sec: 180
   # US regular session (America/New_York 09:30–16:00, DST-aware) SPY/QQQ lead → BTC/ETH paper.
-  # Idle outside RTH. Own 500U book. 11/03 worst leg ≈−106 (BTC+ETH same-direction stack).
+  # Idle outside RTH. Own 500U book. 11/10 winner (+19.37) — keep normal (no invert).
   # Keep enabled; one_symbol_open + tighter notional/day-loss (do not disable unless mutex fails).
   - name: us_session_track
     qty: "0.001"
@@ -239,24 +269,6 @@ strategies:
     one_symbol_open: true
     cooldown_sec: 180
     loss_cooldown_sec: 300
-  # --- enable for full quant pack ---
-  # - name: bollinger_bounce
-  #   qty: "0.001"
-  #   leverage: 100
-  #   min_open_move_usdt: 8
-  #   boll_period: 20
-  #   boll_std_dev: 2
-  #   min_bandwidth: 0.006
-  #   cooldown_sec: 120
-  #   loss_cooldown_sec: 240
-  # - name: supertrend
-  #   qty: "0.001"
-  #   leverage: 100
-  #   min_open_move_usdt: 5
-  #   supertrend_period: 10
-  #   supertrend_mult: 3
-  #   cooldown_sec: 120
-  #   loss_cooldown_sec: 180
 
 signals:
   enabled: true

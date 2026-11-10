@@ -69,6 +69,14 @@ type book struct {
 	router exchange.OrderRouter // PaperBroker or BinanceLiveBroker
 	store  *paper.JSONStore
 
+	// invert: flip open side + use mirrored TP/SL thresholds below.
+	invert bool
+	// Per-book exit thresholds (mirrored when invert; else inherit paper globals).
+	takeProfitBPS float64
+	stopLossBPS   float64
+	takeProfit    float64 // optional abs USDT TP (0 off)
+	stopLoss      float64 // optional abs USDT SL (0 off)
+
 	// dayPnL tracks calendar-day realized PnL for max_daily_loss_usdt pause.
 	dayMu       sync.Mutex
 	dayKey      string // YYYY-MM-DD in daemon loc
@@ -229,6 +237,25 @@ func New(opts Options) (*App, error) {
 		if err != nil {
 			return nil, fmt.Errorf("paper store %s: %w", id, err)
 		}
+		invert := sc.InvertSignalsEnabled(cfg.Execution)
+		bookSLBPS := cfg.Paper.StopLossBPSFloor()
+		bookTPBPS := cfg.Paper.TakeProfitBPSFloor()
+		bookSLAbs := cfg.Paper.StopLossFloor()
+		bookTPAbs := cfg.Paper.TakeProfitFloor()
+		if invert {
+			bookSLBPS, bookTPBPS = config.MirrorExitThresholds(bookSLBPS, bookTPBPS)
+			bookSLAbs, bookTPAbs = config.MirrorExitThresholds(bookSLAbs, bookTPAbs)
+		}
+		engSLBPS := stopLossBPS
+		engTPBPS := takeProfitBPS
+		engSLAbs := stopLossAbs
+		engTPAbs := takeProfitAbs
+		if invert && !opts.SmokeAutoTrade {
+			engSLBPS = decimal.NewFromFloat(bookSLBPS)
+			engTPBPS = decimal.NewFromFloat(bookTPBPS)
+			engSLAbs = decimal.NewFromFloat(bookSLAbs)
+			engTPAbs = decimal.NewFromFloat(bookTPAbs)
+		}
 		engine := paper.NewEngine(paper.EngineConfig{
 			InitialEquity: decimal.NewFromFloat(cfg.Paper.InitialEquityUSDT),
 			Fees: paper.FeeConfig{
@@ -241,10 +268,10 @@ func New(opts Options) (*App, error) {
 			MaxLeverage:          cfg.Paper.MaxLeverage,
 			StrategyID:           id,
 			MinCloseAbsPnLUSDT:   minClose,
-			StopLossAbsPnLUSDT:   stopLossAbs,
-			StopLossBPS:          stopLossBPS,
-			TakeProfitBPS:        takeProfitBPS,
-			TakeProfitAbsPnLUSDT: takeProfitAbs,
+			StopLossAbsPnLUSDT:   engSLAbs,
+			StopLossBPS:          engSLBPS,
+			TakeProfitBPS:        engTPBPS,
+			TakeProfitAbsPnLUSDT: engTPAbs,
 			MinHold:              minHold,
 			MinOpenTargetPnLUSDT: minOpenTarget,
 			MinEdgeBPS:           minEdge,
@@ -281,14 +308,33 @@ func New(opts Options) (*App, error) {
 		} else {
 			router = broker.NewPaperBroker(engine)
 		}
-		books = append(books, &book{
-			id:     id,
-			cfg:    sc,
-			strat:  s,
-			engine: engine,
-			router: router,
-			store:  store,
-		})
+		bk := &book{
+			id:            id,
+			cfg:           sc,
+			strat:         s,
+			engine:        engine,
+			router:        router,
+			store:         store,
+			invert:        invert,
+			takeProfitBPS: bookTPBPS,
+			stopLossBPS:   bookSLBPS,
+			takeProfit:    bookTPAbs,
+			stopLoss:      bookSLAbs,
+		}
+		if opts.SmokeAutoTrade {
+			bk.takeProfitBPS = 0
+			bk.stopLossBPS = 0
+			bk.takeProfit = 0
+			bk.stopLoss = 0
+		}
+		if invert {
+			log.Info("strategy invert_signals on",
+				"strategy", id,
+				"stop_loss_bps", bk.stopLossBPS,
+				"take_profit_bps", bk.takeProfitBPS,
+			)
+		}
+		books = append(books, bk)
 	}
 	pool.RecalibratePeak()
 
@@ -507,6 +553,18 @@ func (a *App) minOpenMoveSummary() string {
 	return strings.Join(parts, ",")
 }
 
+// invertSummary lists strategies with invert_signals (side flip + mirrored TP/SL).
+func (a *App) invertSummary() string {
+	parts := make([]string, 0, len(a.books))
+	for _, b := range a.books {
+		if b == nil || !b.invert {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s(sl=%.0f/tp=%.0f)", b.id, b.stopLossBPS, b.takeProfitBPS))
+	}
+	return strings.Join(parts, ",")
+}
+
 // Run starts market subscriptions, strategy routing, and the review scheduler until ctx ends.
 func (a *App) Run(ctx context.Context) error {
 	defer a.feed.Close()
@@ -566,6 +624,14 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	fmt.Printf("min_open_move_usdt paper_default=%.0f per_strategy=%s\n",
 		a.cfg.Paper.OpenMoveFloor(), a.minOpenMoveSummary())
+	if inv := a.invertSummary(); inv != "" {
+		fmt.Printf("invert_signals=%s (flip side; mirror TP/SL; execution.invert_signal=%v)\n",
+			inv, a.cfg.Execution.InvertSignal)
+	} else if a.cfg.Execution.InvertSignal {
+		fmt.Printf("invert_signals=ALL (execution.invert_signal=true; flip side; mirror TP/SL)\n")
+	} else {
+		fmt.Printf("invert_signals=none\n")
+	}
 
 	if a.opts.SmokeSignals {
 		return a.runSmokeSignals(ctx)
@@ -855,6 +921,7 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		return
 	}
 	for _, sig := range sigs {
+		sig = a.maybeInvertSignal(b, sig)
 		sig = a.steerSignal(b.id, sig)
 		if !sig.ReduceOnly {
 			if a.skipOpenAgainstSteerBias(b.id, sig) {
@@ -1061,6 +1128,26 @@ func (a *App) skipOpenAgainstSteerBias(id string, sig strategy.Signal) bool {
 		"reason", sig.Reason,
 	)
 	return true
+}
+
+// maybeInvertSignal flips open side for invert books (buy↔sell) and tags reason.
+// Reduce-only / flatten paths are left untouched so closes stay intact.
+func (a *App) maybeInvertSignal(b *book, sig strategy.Signal) strategy.Signal {
+	if b == nil || !b.invert || sig.ReduceOnly {
+		return sig
+	}
+	switch sig.Side {
+	case exchange.SideBuy:
+		sig.Side = exchange.SideSell
+	case exchange.SideSell:
+		sig.Side = exchange.SideBuy
+	}
+	if sig.Reason == "" {
+		sig.Reason = "invert"
+	} else {
+		sig.Reason = sig.Reason + " [invert]"
+	}
+	return sig
 }
 
 func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
@@ -1279,19 +1366,20 @@ func (a *App) clearDayPnL() {
 
 // maybeManageExits force-closes when unrealized hits TP/stop in bps (primary) or abs USDT (optional).
 // Respects min_hold: no closes (including stop) before min_hold elapses.
+// Per-book thresholds apply (invert strategies already mirrored at book build).
 func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
-	tpBPS := a.takeProfitBPS
-	slBPS := a.stopLossBPS
-	tpAbs := a.takeProfit
-	slAbs := a.stopLoss
-	if tpBPS <= 0 && slBPS <= 0 && tpAbs <= 0 && slAbs <= 0 {
-		return
-	}
 	now := time.Now()
 	if a.opts.Clock != nil {
 		now = a.opts.Clock.Now()
 	}
 	for _, b := range a.books {
+		tpBPS := b.takeProfitBPS
+		slBPS := b.stopLossBPS
+		tpAbs := b.takeProfit
+		slAbs := b.stopLoss
+		if tpBPS <= 0 && slBPS <= 0 && tpAbs <= 0 && slAbs <= 0 {
+			continue
+		}
 		pos, ok := b.engine.Account().Position(sym)
 		if !ok {
 			continue

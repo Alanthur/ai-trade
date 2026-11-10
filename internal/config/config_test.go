@@ -350,7 +350,118 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 		if loaded.Exchange.LiveTradingEnabled || loaded.Exchange.Binance.APIKey != "" {
 			t.Fatalf("default.yaml must stay paper-safe: %+v", loaded.Exchange)
 		}
+		if loaded.Execution.InvertSignal {
+			t.Fatal("execution.invert_signal must default false")
+		}
 		break
+	}
+}
+
+func TestMirrorExitThresholds(t *testing.T) {
+	sl, tp := MirrorExitThresholds(40, 80)
+	if sl != 80 || tp != 40 {
+		t.Fatalf("mirror got sl=%v tp=%v", sl, tp)
+	}
+	sl, tp = MirrorExitThresholds(0, 0)
+	if sl != 0 || tp != 0 {
+		t.Fatalf("zero mirror got sl=%v tp=%v", sl, tp)
+	}
+}
+
+func TestInvertSignalsConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+execution:
+  invert_signal: false
+strategies:
+  - name: tick_momentum
+    invert_signals: true
+  - name: rsi_reversion
+    invert_signals: false
+  - name: us_session_track
+  - name: range_breakout
+    enabled: true
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]StrategyConfig{}
+	for _, s := range EnabledStrategies(cfg) {
+		byName[s.Name] = s
+	}
+	tick := byName["tick_momentum"]
+	if !tick.InvertSignalsEnabled(cfg.Execution) {
+		t.Fatal("tick should invert")
+	}
+	rsi := byName["rsi_reversion"]
+	if rsi.InvertSignalsEnabled(cfg.Execution) {
+		t.Fatal("rsi should stay normal")
+	}
+	us := byName["us_session_track"]
+	if us.InvertSignalsEnabled(cfg.Execution) {
+		t.Fatal("us should stay normal (nil invert)")
+	}
+	if _, ok := byName["range_breakout"]; !ok {
+		t.Fatal("range_breakout should be enabled")
+	}
+	// Global override flips everyone.
+	cfg.Execution.InvertSignal = true
+	if !us.InvertSignalsEnabled(cfg.Execution) {
+		t.Fatal("global invert_signal should force us")
+	}
+}
+
+func TestDefaultYAMLInvertLosersPack(t *testing.T) {
+	var loaded Root
+	var err error
+	found := false
+	for _, p := range []string{"configs/default.yaml", "../../configs/default.yaml"} {
+		if _, err = os.Stat(p); err != nil {
+			continue
+		}
+		loaded, err = Load(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found = true
+		break
+	}
+	if !found {
+		t.Skip("default.yaml not found from test cwd")
+	}
+	if loaded.Exchange.LiveTradingEnabled {
+		t.Fatal("must stay PAPER")
+	}
+	wantInvert := map[string]bool{
+		"tick_momentum":  true,
+		"macd_cross":      true,
+		"mean_reversion":  true,
+		"rsi_reversion":   false,
+		"us_session_track": false,
+	}
+	byName := map[string]StrategyConfig{}
+	for _, s := range EnabledStrategies(loaded) {
+		byName[s.Name] = s
+	}
+	for name, want := range wantInvert {
+		s, ok := byName[name]
+		if !ok {
+			t.Fatalf("missing strategy %s", name)
+		}
+		got := s.InvertSignalsEnabled(loaded.Execution)
+		if got != want {
+			t.Fatalf("%s invert=%v want %v", name, got, want)
+		}
+	}
+	for _, name := range []string{"range_breakout", "bollinger_bounce", "supertrend"} {
+		if _, ok := byName[name]; !ok {
+			t.Fatalf("%s should be enabled", name)
+		}
 	}
 }
 

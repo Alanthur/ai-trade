@@ -118,7 +118,14 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `supertrend` | 收盘 1m | SuperTrend 翻向跟趋势；**仅趋势** | `supertrend_period`, `supertrend_mult` |
 | `manual` | — | 无自动信号（调试用） | — |
 
-默认 `strategies:` 启用**先验 pack + 量化子集**（`rsi_reversion` / `ema_cross` / `macd_cross` / `donchian_breakout`）。`bollinger_bounce` 与 `supertrend` 在 `configs/default.yaml` 里已写好注释块，取消注释即可启用全部六个量化策略。指标为仓库内纯 Go 实现（未引入 BBGO / cinar 依赖）。
+默认 `strategies:` 启用**全部先验 + 全量化 pack**（含 `range_breakout` / `bollinger_bounce` / `supertrend`；约 12 本纸账户）。指标为仓库内纯 Go 实现（未引入 BBGO / cinar 依赖）。
+
+### 亏损策略反向（0.21 · invert_signals）
+
+- **语义**：把近期亏得多的策略当反向指标——原信号多→做空、空→做多；原止损 bps → 我们止盈、原止盈 → 我们止损（镜像）。
+- **配置**：优先每策略 `invert_signals: true`；也可 `execution.invert_signal: true` 全局翻转。首版静态名单来自 11/10 尸检：`tick_momentum` / `macd_cross` / `mean_reversion`；赢家（`rsi_reversion` / `us_session_track`）保持正向。
+- **风控不变**：日亏帽 / 名义帽 / `one_symbol_open` / `auto_reset` 仍生效；默认仍 **PAPER**（不启用 LIVE）。
+- **演进**：后续可用滚动复盘统计自动标 invert；先纸盘验证，无盈利保证。
 
 ### Regime / 成本 / Funding（0.12）
 
@@ -224,7 +231,8 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `daemon.auto_trade` | `true` | 策略信号自动路由到执行层（纸盘或实盘） |
 | `daemon.review_at` | `00:01` | 本地墙钟生成「昨天」复盘 |
 | `daemon.paper_dir` | `data/paper` | 根目录；多策略为子目录 |
-| `strategies` | 先验 + 量化子集（默认约 9 本） | 非空则并行多账户；注释块可开满 11 |
+| `strategies` | 全量 pack（默认约 12 本） | 非空则并行多账户；可设 `invert_signals` |
+| `execution.invert_signal` | `false` | true=全局翻边+镜像 TP/SL；优先用每策略 `invert_signals` |
 | `signals.enabled` | `true` | 总开关 |
 | `signals.dir` | `data/signals` | `news-*.jsonl` / `polymarket-*.jsonl` / `steering-*.jsonl` + `latest.json` |
 | `signals.news.provider` | `auto` | `rss` \| `cryptopanic` \| `auto` |
