@@ -189,6 +189,8 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			EntryStartMin:       cfg.EntryStartMin,
 			EntryEndMin:         cfg.EntryEndMin,
 			WeekendEntry:        cfg.WeekendEntry,
+			CloseEntry:          cfg.CloseEntry,
+			CloseWindowMin:      cfg.CloseWindowMin,
 			FridayThresholdMult: cfg.FridayThresholdMult,
 			FridaySizeMult:      cfg.FridaySizeMult,
 			SundayExitHourET:    cfg.SundayExitHourET,

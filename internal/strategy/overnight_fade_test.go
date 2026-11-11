@@ -249,14 +249,72 @@ func TestOvernightFadeOutsideEntryWindow(t *testing.T) {
 	}
 }
 
+func TestOvernightFadeRTHCloseEntry(t *testing.T) {
+	s := NewOvernightFade(OvernightFadeConfig{
+		Qty: "0.001", Leverage: 5,
+		LargeMoveBPS: 100,
+		CloseEntry: boolPtr(true), CloseWindowMin: 15,
+		MaxOpensPerDay: 1,
+		CooldownSec: -1, LossCooldownSec: -1,
+		UseLeadDay: boolPtr(false),
+	})
+	loc, err := usstock.NewYorkLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Wednesday 16:05 ET — inside close window; same-day large up → fade short.
+	now := fixedWeekdayET(loc, time.Wednesday, 16, 5)
+	day := now.Format("2006-01-02")
+	s.SeedCryptoDayOpen("BTCUSDT", day, 100000)
+
+	sigs, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "102500", EventTime: now, // +250 bps
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs) != 1 || sigs[0].Side != exchange.SideSell {
+		t.Fatalf("want rth_close fade short, got %+v", sigs)
+	}
+	if !containsStr(sigs[0].Reason, "mode=rth_close") {
+		t.Fatalf("reason should mark rth_close: %s", sigs[0].Reason)
+	}
+
+	// One-shot: next-day window must not re-enter same source day.
+	thu := now.AddDate(0, 0, 1)
+	thu = time.Date(thu.Year(), thu.Month(), thu.Day(), 10, 0, 0, 0, loc)
+	s.SeedPriorCrypto("BTCUSDT", day, 250)
+	again, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "102000", EventTime: thu,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(again) != 0 {
+		t.Fatalf("want one-shot (no next-day re-entry after close fade), got %+v", again)
+	}
+}
+
 func TestOvernightFadeName(t *testing.T) {
 	if NewOvernightFade(OvernightFadeConfig{}).Name() != "overnight_fade" {
 		t.Fatal("bad name")
 	}
 	of := NewOvernightFade(OvernightFadeConfig{})
-	if of.cfg.LargeMoveBPS != 200 || of.cfg.SundayExitHourET != 20 || of.cfg.MaxOpensPerDay != 1 {
+	if of.cfg.LargeMoveBPS != 200 || of.cfg.SundayExitHourET != 20 || of.cfg.MaxOpensPerDay != 1 || of.cfg.CloseWindowMin != 15 {
 		t.Fatalf("defaults unexpected: %+v", of.cfg)
 	}
+}
+
+func containsStr(s, sub string) bool {
+	return len(s) >= len(sub) && (s == sub || len(sub) == 0 ||
+		(func() bool {
+			for i := 0; i+len(sub) <= len(s); i++ {
+				if s[i:i+len(sub)] == sub {
+					return true
+				}
+			}
+			return false
+		})())
 }
 
 func fixedWeekdayET(loc *time.Location, want time.Weekday, hour, min int) time.Time {

@@ -20,6 +20,10 @@ import (
 //
 // Discipline: large-move only, one-shot open+close per signal cycle, low frequency
 // (max_opens_per_day), and weekend entries are force-closed by Sunday evening ET.
+//
+// Two entry windows (either may fire; same cycle still one-shot):
+//  1) rth_close — minutes after US 16:00 ET when same-day move is large (post-close fade)
+//  2) next_day  — after source-day+1 00:00 ET (existing path; RTH morning / weekend)
 type OvernightFadeConfig struct {
 	Qty      string
 	Leverage int
@@ -33,6 +37,10 @@ type OvernightFadeConfig struct {
 	EntryStartMin int
 	EntryEndMin   int
 	WeekendEntry  *bool
+	// CloseEntry: nil/true = allow RTH close-instant fade window (default on).
+	CloseEntry *bool
+	// CloseWindowMin: minutes after 16:00 ET to accept close-fade opens (default 15).
+	CloseWindowMin int
 	// FridayThresholdMult: multiply thresholds on Friday source days (default 0.85).
 	FridayThresholdMult float64
 	// FridaySizeMult: multiply qty when fading a Friday large move (default 1.15).
@@ -72,6 +80,16 @@ func (c OvernightFadeConfig) weekendOn() bool {
 	return *c.WeekendEntry
 }
 
+func (c OvernightFadeConfig) closeEntryOn() bool {
+	if c.CloseEntry == nil {
+		return true
+	}
+	return *c.CloseEntry
+}
+
+// rthCloseMinutes is minutes from 09:30 ET to 16:00 ET.
+const rthCloseMinutes = float64((16*60 + 0) - (9*60 + 30)) // 390
+
 // OvernightFade fades the prior US-Eastern day large move into BTC/ETH paper.
 type OvernightFade struct {
 	cfg OvernightFadeConfig
@@ -96,11 +114,12 @@ type OvernightFade struct {
 	lead         usstock.LeadSnapshot
 
 	armDay       string
-	armSourceDay string // prior move day that armed this cycle
+	armSourceDay string // move day that armed this cycle
 	armDir       int
 	armBPS       float64
 	armSource    string
 	armFriday    bool
+	armMode      string // "rth_close" | "next_day"
 
 	// One-shot: source day already opened / force-exited.
 	openedSource map[string]bool
@@ -150,6 +169,9 @@ func NewOvernightFade(cfg OvernightFadeConfig) *OvernightFade {
 	}
 	if cfg.FridaySizeMult <= 0 {
 		cfg.FridaySizeMult = 1.15
+	}
+	if cfg.CloseWindowMin <= 0 {
+		cfg.CloseWindowMin = 15
 	}
 	// (0,0) means unset → default 20:00 ET. Explicit 00:MM needs a non-zero minute
 	// or set hour via YAML sunday_exit_hour_et: 0 with sunday_exit_min_et > 0.
@@ -332,14 +354,14 @@ func (s *OvernightFade) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 		s.cryptoClose[m.Symbol] = px
 	}
 
-	s.maybeArmLocked(m.Symbol, day, now)
+	// Prefer RTH close arm while inside the close window; otherwise next-day arm.
+	if s.inRTHCloseWindowLocked(now) {
+		s.maybeArmCloseLocked(m.Symbol, day, px, now)
+	} else {
+		s.maybeArmLocked(m.Symbol, day, now)
+	}
 
 	if s.armDir == 0 || s.armDay == "" || s.armSourceDay == "" {
-		return nil, nil
-	}
-	// Hard gate: never open before next ET calendar day 00:00 after the large-move source day.
-	// (etDayKey is YYYY-MM-DD in America/New_York — lexicographic > means strictly after midnight.)
-	if !afterSourceDayMidnightET(day, s.armSourceDay) {
 		return nil, nil
 	}
 	// One-shot: already opened (or force-exited) this signal cycle.
@@ -349,13 +371,28 @@ func (s *OvernightFade) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 	if s.opensToday >= s.cfg.MaxOpensPerDay {
 		return nil, nil
 	}
-	if !s.inEntryWindowLocked(now, day) {
-		return nil, nil
+
+	mode := s.armMode
+	switch mode {
+	case "rth_close":
+		// Same-day close fade: must still be in the close window; source day == today.
+		if s.armSourceDay != day || !s.inRTHCloseWindowLocked(now) {
+			return nil, nil
+		}
+	default:
+		// next_day hard gate: never open before next ET calendar day 00:00 after source day.
+		if !afterSourceDayMidnightET(day, s.armSourceDay) {
+			return nil, nil
+		}
+		if !s.inEntryWindowLocked(now, day) {
+			return nil, nil
+		}
+		// After Sunday cutoff, no new weekend entries.
+		if s.isWeekendLocal(now) && !s.beforeSundayCutoffLocked(now) {
+			return nil, nil
+		}
 	}
-	// After Sunday cutoff, no new weekend entries.
-	if s.isWeekendLocal(now) && !s.beforeSundayCutoffLocked(now) {
-		return nil, nil
-	}
+
 	if s.fired[m.Symbol] {
 		return nil, nil
 	}
@@ -397,15 +434,16 @@ func (s *OvernightFade) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 	s.openedSource[s.armSourceDay] = true
 	s.opensToday++
 
-	if s.isWeekendLocal(now) {
+	// Weekend force-exit tagging: Sat/Sun entries, or Friday RTH-close fade held into weekend.
+	if s.isWeekendLocal(now) || (mode == "rth_close" && isFridayET(day)) {
 		s.weekendSide[m.Symbol] = dir
 		s.weekendSrc[m.Symbol] = s.armSourceDay
 		delete(s.forceDone, m.Symbol)
 	}
 
 	reason := fmt.Sprintf(
-		"overnight_fade fade prior=%+.1fbps src=%s source_day=%s friday=%v arm_day=%s → %s",
-		s.armBPS, s.armSource, s.armSourceDay, s.armFriday, s.armDay, side)
+		"overnight_fade fade mode=%s prior=%+.1fbps src=%s source_day=%s friday=%v arm_day=%s → %s",
+		mode, s.armBPS, s.armSource, s.armSourceDay, s.armFriday, s.armDay, side)
 
 	return []Signal{{
 		Symbol:    m.Symbol,
@@ -472,6 +510,82 @@ func (s *OvernightFade) rollOpensDayLocked(day string) {
 	s.opensToday = 0
 }
 
+func (s *OvernightFade) inRTHCloseWindowLocked(now time.Time) bool {
+	if !s.cfg.closeEntryOn() {
+		return false
+	}
+	mins, ok := usstock.MinutesSinceRTHOpen(now)
+	if !ok {
+		return false
+	}
+	win := float64(s.cfg.CloseWindowMin)
+	if win <= 0 {
+		win = 15
+	}
+	return mins >= rthCloseMinutes && mins <= rthCloseMinutes+win
+}
+
+// maybeArmCloseLocked arms a same-day fade when RTH just closed on a large move.
+func (s *OvernightFade) maybeArmCloseLocked(symbol exchange.Symbol, today string, px float64, now time.Time) {
+	if !s.cfg.closeEntryOn() || !s.inRTHCloseWindowLocked(now) {
+		return
+	}
+	friday := isFridayET(today)
+	thrCrypto := s.cfg.LargeMoveBPS
+	thrLead := s.cfg.LeadMoveBPS
+	if friday {
+		thrCrypto *= s.cfg.FridayThresholdMult
+		thrLead *= s.cfg.FridayThresholdMult
+	}
+
+	var cryptoBPS float64
+	cryptoOK := false
+	if s.cfg.cryptoOn() {
+		openPx := s.cryptoOpen[symbol]
+		if openPx > 0 && px > 0 && s.cryptoDayKey[symbol] == today {
+			cryptoBPS = (px - openPx) / openPx * 10000
+			cryptoOK = math.Abs(cryptoBPS) >= thrCrypto
+		}
+	}
+
+	var leadBPS float64
+	leadOK := false
+	if s.cfg.leadOn() {
+		if s.priorLeadDay == today {
+			leadBPS = s.priorLeadBPS
+			leadOK = math.Abs(leadBPS) >= thrLead
+		} else if s.leadHasOpen && s.leadDayKey == today && s.leadOpenPx > 0 && s.leadClosePx > 0 {
+			leadBPS = (s.leadClosePx - s.leadOpenPx) / s.leadOpenPx * 10000
+			leadOK = math.Abs(leadBPS) >= thrLead
+		}
+	}
+
+	armed, dir, bps, src, srcDay := s.pickArm(cryptoOK, leadOK, cryptoBPS, leadBPS, today, today)
+	if !armed || dir == 0 || srcDay == "" {
+		return
+	}
+	if s.openedSource[srcDay] || s.exitedSource[srcDay] {
+		return
+	}
+	if s.armDay == today && s.armDir == dir && s.armSourceDay == srcDay && s.armMode == "rth_close" {
+		return
+	}
+	s.armDay = today
+	s.armSourceDay = srcDay
+	s.armDir = dir
+	s.armBPS = bps
+	s.armSource = src
+	s.armFriday = friday
+	s.armMode = "rth_close"
+	if now.Sub(s.lastArmLog) > 30*time.Second {
+		s.lastArmLog = now
+		slog.Info("overnight_fade armed",
+			"mode", "rth_close", "day", today, "source_day", srcDay, "dir", dir,
+			"bps", fmt.Sprintf("%+.1f", bps), "src", src, "friday", friday,
+			"symbol", string(symbol))
+	}
+}
+
 func (s *OvernightFade) maybeArmLocked(symbol exchange.Symbol, today string, now time.Time) {
 	cryptoBPS := s.priorCryptoBPS[symbol]
 	cryptoDay := s.priorCryptoDay[symbol]
@@ -498,58 +612,16 @@ func (s *OvernightFade) maybeArmLocked(symbol exchange.Symbol, today string, now
 		leadOK = math.Abs(leadBPS) >= thr
 	}
 
-	armed := false
-	dir := 0
-	bps := 0.0
-	src := ""
-	friday := false
-	srcDay := ""
-
-	switch {
-	case s.cfg.requireBoth():
-		if cryptoOK && leadOK && (cryptoBPS > 0) == (leadBPS > 0) {
-			armed = true
-			if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
-				bps, dir, friday, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoFri, cryptoDay
-			} else {
-				bps, dir, friday, srcDay = leadBPS, signInt(leadBPS), leadFri, leadDay
-			}
-			src = "crypto+lead"
-		}
-	case cryptoOK && leadOK:
-		if (cryptoBPS > 0) == (leadBPS > 0) {
-			if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
-				bps, dir, friday, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoFri, cryptoDay
-			} else {
-				bps, dir, friday, srcDay = leadBPS, signInt(leadBPS), leadFri, leadDay
-			}
-			src = "crypto+lead"
-		} else if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
-			bps, dir, friday, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoFri, cryptoDay
-			src = "crypto"
-		} else {
-			bps, dir, friday, srcDay = leadBPS, signInt(leadBPS), leadFri, leadDay
-			src = "lead"
-		}
-		armed = true
-	case cryptoOK:
-		bps, dir, friday, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoFri, cryptoDay
-		src = "crypto"
-		armed = true
-	case leadOK:
-		bps, dir, friday, srcDay = leadBPS, signInt(leadBPS), leadFri, leadDay
-		src = "lead"
-		armed = true
-	}
+	armed, dir, bps, src, srcDay := s.pickArm(cryptoOK, leadOK, cryptoBPS, leadBPS, cryptoDay, leadDay)
+	friday := srcDay != "" && isFridayET(srcDay)
 
 	if !armed || dir == 0 || srcDay == "" {
 		return
 	}
-	// Never re-arm a cycle already opened/exited.
 	if s.openedSource[srcDay] || s.exitedSource[srcDay] {
 		return
 	}
-	if s.armDay == today && s.armDir == dir && s.armSourceDay == srcDay {
+	if s.armDay == today && s.armDir == dir && s.armSourceDay == srcDay && s.armMode == "next_day" {
 		return
 	}
 	s.armDay = today
@@ -558,13 +630,55 @@ func (s *OvernightFade) maybeArmLocked(symbol exchange.Symbol, today string, now
 	s.armBPS = bps
 	s.armSource = src
 	s.armFriday = friday
+	s.armMode = "next_day"
 	if now.Sub(s.lastArmLog) > 30*time.Second {
 		s.lastArmLog = now
 		slog.Info("overnight_fade armed",
-			"day", today, "source_day", srcDay, "dir", dir,
+			"mode", "next_day", "day", today, "source_day", srcDay, "dir", dir,
 			"bps", fmt.Sprintf("%+.1f", bps), "src", src, "friday", friday,
 			"symbol", string(symbol))
 	}
+}
+
+// pickArm chooses direction/bps/source from crypto and/or lead OK flags.
+func (s *OvernightFade) pickArm(cryptoOK, leadOK bool, cryptoBPS, leadBPS float64, cryptoDay, leadDay string) (armed bool, dir int, bps float64, src, srcDay string) {
+	switch {
+	case s.cfg.requireBoth():
+		if cryptoOK && leadOK && (cryptoBPS > 0) == (leadBPS > 0) {
+			armed = true
+			if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
+				bps, dir, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoDay
+			} else {
+				bps, dir, srcDay = leadBPS, signInt(leadBPS), leadDay
+			}
+			src = "crypto+lead"
+		}
+	case cryptoOK && leadOK:
+		if (cryptoBPS > 0) == (leadBPS > 0) {
+			if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
+				bps, dir, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoDay
+			} else {
+				bps, dir, srcDay = leadBPS, signInt(leadBPS), leadDay
+			}
+			src = "crypto+lead"
+		} else if math.Abs(cryptoBPS) >= math.Abs(leadBPS) {
+			bps, dir, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoDay
+			src = "crypto"
+		} else {
+			bps, dir, srcDay = leadBPS, signInt(leadBPS), leadDay
+			src = "lead"
+		}
+		armed = true
+	case cryptoOK:
+		bps, dir, srcDay = cryptoBPS, signInt(cryptoBPS), cryptoDay
+		src = "crypto"
+		armed = true
+	case leadOK:
+		bps, dir, srcDay = leadBPS, signInt(leadBPS), leadDay
+		src = "lead"
+		armed = true
+	}
+	return armed, dir, bps, src, srcDay
 }
 
 func (s *OvernightFade) isValidEntryDay(srcDay string, friday bool, today string) bool {
@@ -601,6 +715,7 @@ func (s *OvernightFade) clearArmLocked() {
 	s.armBPS = 0
 	s.armSource = ""
 	s.armFriday = false
+	s.armMode = ""
 }
 
 func (s *OvernightFade) inEntryWindowLocked(now time.Time, day string) bool {
@@ -778,6 +893,11 @@ func (s *OvernightFade) SeedPriorLead(day string, bps float64) {
 
 // ForceArm sets the armed fade state for tests.
 func (s *OvernightFade) ForceArm(day, sourceDay string, dir int, bps float64, friday bool) {
+	s.ForceArmMode(day, sourceDay, dir, bps, friday, "next_day")
+}
+
+// ForceArmMode sets armed state with explicit entry mode for tests.
+func (s *OvernightFade) ForceArmMode(day, sourceDay string, dir int, bps float64, friday bool, mode string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.armDay = day
@@ -786,6 +906,16 @@ func (s *OvernightFade) ForceArm(day, sourceDay string, dir int, bps float64, fr
 	s.armBPS = bps
 	s.armSource = "test"
 	s.armFriday = friday
+	s.armMode = mode
+}
+
+// SeedCryptoDayOpen sets today's crypto open for RTH-close tests.
+func (s *OvernightFade) SeedCryptoDayOpen(symbol exchange.Symbol, day string, openPx float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cryptoDayKey[symbol] = day
+	s.cryptoOpen[symbol] = openPx
+	s.cryptoClose[symbol] = openPx
 }
 
 // MarkWeekendOpen records a weekend open awaiting Sunday force exit (tests).

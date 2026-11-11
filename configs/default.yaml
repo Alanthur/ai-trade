@@ -299,8 +299,8 @@ strategies:
     loss_cooldown_sec: 300
   # Overnight fade（隔夜大涨跌次日回吐）: prior ET-day large move → fade next session /
   # Friday→weekend. Own 500U book. enabled:false → complete no-op. Not a global filter.
-  # Hard: entry only after next ET day 00:00; weekend force-flat by Sunday 20:00 ET;
-  # large-move only; one-shot per cycle; max 1 open / ET day.
+  # Hard: (A) RTH close window 16:00–16:15 ET same-day fade OR (B) next ET day 00:00+;
+  # weekend force-flat by Sunday 20:00 ET; large-move only; one-shot; max 1 open / ET day.
   - name: overnight_fade
     enabled: true
     qty: "0.001"
@@ -317,6 +317,8 @@ strategies:
     entry_start_min: 0
     entry_end_min: 90
     weekend_entry: true
+    close_entry: true
+    close_window_min: 15
     friday_threshold_mult: 0.85
     friday_size_mult: 1.15
     sunday_exit_hour_et: 20

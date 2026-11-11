@@ -480,6 +480,9 @@ func TestDefaultYAMLInvertLosersPack(t *testing.T) {
 	if of.SundayExitHourET != 20 || of.MaxOpensPerDay != 1 {
 		t.Fatalf("overnight_fade sunday/max_opens unexpected: %+v", of)
 	}
+	if of.CloseWindowMin != 15 || (of.CloseEntry != nil && !*of.CloseEntry) {
+		t.Fatalf("overnight_fade close_entry unexpected: %+v", of)
+	}
 	if of.Enabled != nil && !*of.Enabled {
 		t.Fatal("overnight_fade should default enabled")
 	}

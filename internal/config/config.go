@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.25.1-overnight-fade-sunday-exit"
+const Version = "0.25.2-overnight-fade-rth-close"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -576,6 +576,8 @@ type StrategyConfig struct {
 	EntryStartMin       int     `yaml:"entry_start_min"`
 	EntryEndMin         int     `yaml:"entry_end_min"`
 	WeekendEntry        *bool   `yaml:"weekend_entry"`
+	CloseEntry          *bool   `yaml:"close_entry"`
+	CloseWindowMin      int     `yaml:"close_window_min"`
 	FridayThresholdMult float64 `yaml:"friday_threshold_mult"`
 	FridaySizeMult      float64 `yaml:"friday_size_mult"`
 	SundayExitHourET    int     `yaml:"sunday_exit_hour_et"`
@@ -795,6 +797,7 @@ func Default() Root {
 				EntryStartMin: 0, EntryEndMin: 90,
 				FridayThresholdMult: 0.85, FridaySizeMult: 1.15,
 				WeekendEntry: boolPtr(true),
+				CloseEntry: boolPtr(true), CloseWindowMin: 15,
 				SundayExitHourET: 20, SundayExitMinET: 0,
 				MaxOpensPerDay: 1,
 				CooldownSec: 300, LossCooldownSec: 600,
