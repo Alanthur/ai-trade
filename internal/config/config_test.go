@@ -327,6 +327,9 @@ strategies:
 
 func TestLoadExchangeDefaultsPaper(t *testing.T) {
 	cfg := Default()
+	if cfg.Exchange.Name != "binance" {
+		t.Fatalf("name=%s", cfg.Exchange.Name)
+	}
 	if cfg.Exchange.Mode != "auto" {
 		t.Fatalf("mode=%s", cfg.Exchange.Mode)
 	}
@@ -339,6 +342,12 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 	if cfg.Exchange.Binance.APIKeyEnv != "BINANCE_API_KEY" {
 		t.Fatalf("key env=%s", cfg.Exchange.Binance.APIKeyEnv)
 	}
+	if cfg.Exchange.Gate.APIKeyEnv != "GATE_API_KEY" {
+		t.Fatalf("gate key env=%s", cfg.Exchange.Gate.APIKeyEnv)
+	}
+	if cfg.Exchange.Gate.Settle != "usdt" {
+		t.Fatalf("gate settle=%s", cfg.Exchange.Gate.Settle)
+	}
 	// Also load repo default.yaml when present (cwd may be module root or package dir).
 	for _, p := range []string{"configs/default.yaml", "../../configs/default.yaml"} {
 		if _, err := os.Stat(p); err != nil {
@@ -348,7 +357,10 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if loaded.Exchange.LiveTradingEnabled || loaded.Exchange.Binance.APIKey != "" {
+		if loaded.Exchange.Name != "binance" {
+			t.Fatalf("default.yaml name=%s", loaded.Exchange.Name)
+		}
+		if loaded.Exchange.LiveTradingEnabled || loaded.Exchange.Binance.APIKey != "" || loaded.Exchange.Gate.APIKey != "" {
 			t.Fatalf("default.yaml must stay paper-safe: %+v", loaded.Exchange)
 		}
 		if loaded.Execution.InvertSignal {

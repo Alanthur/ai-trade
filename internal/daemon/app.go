@@ -109,11 +109,12 @@ type App struct {
 	pool   *risk.PoolGuard
 	loc    *time.Location
 
-	// Execution mode (paper default). Live uses shared Binance REST + per-book mirror.
+	// Execution mode (paper default). Live uses shared TradingVenue + per-book mirror.
 	execMode   broker.Mode
+	execVenue  string // exchange.name: binance | gate
 	execReason string
 	execWarn   string
-	liveREST   *binance.REST
+	liveVenue  exchange.TradingVenue
 	keySource  string
 	keyMasked  string
 
@@ -180,27 +181,28 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("paper root: %w", err)
 	}
 
+	yamlKey, yamlSecret, keyEnv, secretEnv := broker.CredsFromExchange(cfg.Exchange)
 	resolved, err := broker.Resolve(broker.ResolveInput{
+		Name:               cfg.Exchange.Name,
 		Mode:               broker.ConfigMode(cfg.Exchange.Mode),
 		LiveTradingEnabled: cfg.Exchange.LiveTradingEnabled,
-		YAMLKey:            cfg.Exchange.Binance.APIKey,
-		YAMLSecret:         cfg.Exchange.Binance.APISecret,
-		EnvKeyName:         cfg.Exchange.Binance.APIKeyEnv,
-		EnvSecretName:      cfg.Exchange.Binance.APISecretEnv,
+		YAMLKey:            yamlKey,
+		YAMLSecret:         yamlSecret,
+		EnvKeyName:         keyEnv,
+		EnvSecretName:      secretEnv,
 	})
 	if err != nil {
 		return nil, err
 	}
-	var liveREST *binance.REST
+	var liveVenue exchange.TradingVenue
 	if resolved.Mode == broker.ModeLive {
-		liveREST, err = binance.NewREST(binance.RESTConfig{
-			APIKey:     resolved.Credentials.APIKey,
-			APISecret:  resolved.Credentials.APISecret,
-			UseTestnet: cfg.Exchange.Binance.UseTestnet,
-			Logger:     log,
+		liveVenue, err = broker.NewTradingVenue(broker.VenueBuildInput{
+			Resolved: resolved,
+			Exchange: cfg.Exchange,
+			Log:      log,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("live REST client: %w", err)
+			return nil, fmt.Errorf("live venue: %w", err)
 		}
 		// Auto-reset archives/resets paper books — dangerous alongside real orders.
 		if cfg.Paper.AutoResetEnabled() {
@@ -315,8 +317,8 @@ func New(opts Options) (*App, error) {
 
 		var router exchange.OrderRouter
 		if resolved.Mode == broker.ModeLive {
-			lb, err := broker.NewBinanceLiveBroker(broker.LiveConfig{
-				REST:   liveREST,
+			lb, err := broker.NewLiveBroker(broker.LiveConfig{
+				Venue:  liveVenue,
 				Engine: engine,
 				Log:    log,
 			})
@@ -325,7 +327,7 @@ func New(opts Options) (*App, error) {
 			}
 			router = lb
 		} else {
-			router = broker.NewPaperBroker(engine)
+			router = broker.NewPaperBroker(engine, resolved.Name)
 		}
 		tradeSyms := config.ResolveStrategySymbols(cfg, sc)
 		allow := make(map[exchange.Symbol]struct{}, len(tradeSyms))
@@ -381,9 +383,10 @@ func New(opts Options) (*App, error) {
 		pool:            pool,
 		loc:             loc,
 		execMode:        resolved.Mode,
+		execVenue:       resolved.Name,
 		execReason:      resolved.Reason,
 		execWarn:        resolved.Warn,
-		liveREST:        liveREST,
+		liveVenue:       liveVenue,
 		keySource:       resolved.Credentials.Source,
 		keyMasked:       broker.MaskKey(resolved.Credentials.APIKey),
 		minOpenMove:     minOpenMove,
@@ -559,26 +562,39 @@ func (a *App) printExecutionBanner() {
 	if mode == "" {
 		mode = broker.ModePaper
 	}
+	venue := a.execVenue
+	if venue == "" {
+		venue = broker.NormalizeName(a.cfg.Exchange.Name)
+	}
 	switch mode {
 	case broker.ModeLive:
 		testnet := ""
-		if a.cfg.Exchange.Binance.UseTestnet {
-			testnet = " testnet=true"
+		switch venue {
+		case broker.NameGate:
+			if a.cfg.Exchange.Gate.UseTestnet {
+				testnet = " testnet=true"
+			}
+		default:
+			if a.cfg.Exchange.Binance.UseTestnet {
+				testnet = " testnet=true"
+			}
 		}
-		fmt.Printf("*** EXECUTION MODE: LIVE *** Binance USDT-M real orders%s key=%s source=%s latch=true\n",
-			testnet, a.keyMasked, a.keySource)
+		fmt.Printf("*** EXECUTION MODE: LIVE *** venue=%s real orders%s key=%s source=%s latch=true\n",
+			venue, testnet, a.keyMasked, a.keySource)
 		fmt.Printf("execution_reason=%s\n", a.execReason)
 		fmt.Printf("WARNING: multi-strategy books share one futures account — start with one strategy\n")
 		a.log.Warn("LIVE trading enabled",
+			"venue", venue,
 			"key_masked", a.keyMasked,
 			"key_source", a.keySource,
 			"reason", a.execReason,
 		)
 	default:
-		fmt.Printf("*** EXECUTION MODE: PAPER *** simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
-			a.keyMasked, a.keySource, a.cfg.Exchange.LiveTradingEnabled)
+		fmt.Printf("*** EXECUTION MODE: PAPER *** venue=%s simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
+			venue, a.keyMasked, a.keySource, a.cfg.Exchange.LiveTradingEnabled)
 		fmt.Printf("execution_reason=%s\n", a.execReason)
 		a.log.Info("PAPER trading mode",
+			"venue", venue,
 			"key_masked", a.keyMasked,
 			"key_source", a.keySource,
 			"reason", a.execReason,

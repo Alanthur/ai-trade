@@ -10,6 +10,9 @@ func TestResolveAutoEmptyKeysPaper(t *testing.T) {
 	if res.Mode != ModePaper {
 		t.Fatalf("mode=%s", res.Mode)
 	}
+	if res.Name != NameBinance {
+		t.Fatalf("name=%s", res.Name)
+	}
 }
 
 func TestResolveAutoKeysWithoutLatchStayPaper(t *testing.T) {
@@ -126,6 +129,45 @@ func TestResolvePaperForcesPaper(t *testing.T) {
 	}
 	if res.Mode != ModePaper {
 		t.Fatalf("got %s", res.Mode)
+	}
+}
+
+func TestResolveGateUsesGateEnv(t *testing.T) {
+	res, err := Resolve(ResolveInput{
+		Name:               NameGate,
+		Mode:               ConfigModeAuto,
+		LiveTradingEnabled: true,
+		LookupEnv: func(k string) (string, bool) {
+			switch k {
+			case "GATE_API_KEY":
+				return "gatekey012345678", true
+			case "GATE_API_SECRET":
+				return "gatesecret012345", true
+			case "BINANCE_API_KEY", "BINANCE_API_SECRET":
+				return "should-not-use", true
+			default:
+				return "", false
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Name != NameGate {
+		t.Fatalf("name=%s", res.Name)
+	}
+	if res.Mode != ModeLive {
+		t.Fatalf("mode=%s", res.Mode)
+	}
+	if res.Credentials.APIKey != "gatekey012345678" {
+		t.Fatalf("key=%s", res.Credentials.APIKey)
+	}
+}
+
+func TestResolveUnknownName(t *testing.T) {
+	_, err := Resolve(ResolveInput{Name: "okx", Mode: ConfigModeAuto})
+	if err == nil {
+		t.Fatal("expected unknown name error")
 	}
 }
 

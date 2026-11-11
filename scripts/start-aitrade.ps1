@@ -22,7 +22,8 @@ if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 foreach ($name in @(
     "AITRADE_TELEGRAM_BOT_TOKEN", "AITRADE_TELEGRAM_CHAT_ID",
     "AITRADE_TELEGRAM_DM_CHAT_ID", "AITRADE_TELEGRAM_USER_ID",
-    "BINANCE_API_KEY", "BINANCE_API_SECRET"
+    "BINANCE_API_KEY", "BINANCE_API_SECRET",
+    "GATE_API_KEY", "GATE_API_SECRET"
   )) {
   $v = [Environment]::GetEnvironmentVariable($name, "User")
   if ($v) { Set-Item -Path "Env:$name" -Value $v }

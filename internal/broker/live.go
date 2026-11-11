@@ -6,19 +6,18 @@ import (
 	"log/slog"
 
 	"ai-trade/internal/exchange"
-	"ai-trade/internal/exchange/binance"
 	"ai-trade/internal/paper"
 )
 
-// BinanceLiveBroker places real USDT-M orders, then mirrors fills into the
+// LiveBroker places real venue orders, then mirrors fills into the
 // strategy's paper ledger so gates / review / position awareness stay intact.
 //
 // Order of operations (paper-first for safety):
 //  1. paper.Place — applies min_hold / min_close / margin gates; rejects cheaply
-//  2. Binance REST market order — real venue fill
+//  2. TradingVenue market order — real venue fill
 //  3. If live fails after paper fill → ERROR (local ghost position; no exchange risk)
-type BinanceLiveBroker struct {
-	rest   *binance.REST
+type LiveBroker struct {
+	venue  exchange.TradingVenue
 	paper  *paper.Router
 	engine *paper.Engine
 	log    *slog.Logger
@@ -26,15 +25,15 @@ type BinanceLiveBroker struct {
 
 // LiveConfig wires a live broker for one strategy book.
 type LiveConfig struct {
-	REST   *binance.REST
+	Venue  exchange.TradingVenue
 	Engine *paper.Engine
 	Log    *slog.Logger
 }
 
-// NewBinanceLiveBroker constructs a live+mirror broker for one paper book.
-func NewBinanceLiveBroker(cfg LiveConfig) (*BinanceLiveBroker, error) {
-	if cfg.REST == nil {
-		return nil, fmt.Errorf("live broker: REST client required")
+// NewLiveBroker constructs a live+mirror broker for one paper book.
+func NewLiveBroker(cfg LiveConfig) (*LiveBroker, error) {
+	if cfg.Venue == nil {
+		return nil, fmt.Errorf("live broker: TradingVenue required")
 	}
 	if cfg.Engine == nil {
 		return nil, fmt.Errorf("live broker: paper engine required")
@@ -43,8 +42,8 @@ func NewBinanceLiveBroker(cfg LiveConfig) (*BinanceLiveBroker, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &BinanceLiveBroker{
-		rest:   cfg.REST,
+	return &LiveBroker{
+		venue:  cfg.Venue,
 		paper:  paper.NewRouter(cfg.Engine),
 		engine: cfg.Engine,
 		log:    log,
@@ -52,10 +51,18 @@ func NewBinanceLiveBroker(cfg LiveConfig) (*BinanceLiveBroker, error) {
 }
 
 // Mode returns live.
-func (b *BinanceLiveBroker) Mode() Mode { return ModeLive }
+func (b *LiveBroker) Mode() Mode { return ModeLive }
 
-// Place runs paper gates first, then a Binance market order.
-func (b *BinanceLiveBroker) Place(ctx context.Context, req exchange.OrderRequest) (exchange.OrderAck, error) {
+// VenueName returns the underlying exchange adapter id.
+func (b *LiveBroker) VenueName() string {
+	if b.venue == nil {
+		return ""
+	}
+	return b.venue.Name()
+}
+
+// Place runs paper gates first, then a venue market order.
+func (b *LiveBroker) Place(ctx context.Context, req exchange.OrderRequest) (exchange.OrderAck, error) {
 	if err := ctx.Err(); err != nil {
 		return exchange.OrderAck{}, err
 	}
@@ -69,9 +76,10 @@ func (b *BinanceLiveBroker) Place(ctx context.Context, req exchange.OrderRequest
 	if paperAck.FilledQty != "" {
 		liveReq.Qty = paperAck.FilledQty
 	}
-	liveAck, err := b.rest.PlaceMarket(ctx, liveReq)
+	liveAck, err := b.venue.PlaceMarket(ctx, liveReq)
 	if err != nil {
 		b.log.Error("LIVE order failed after local paper fill — reconcile manually (no exchange position)",
+			"venue", b.VenueName(),
 			"strategy", b.engine.StrategyID(),
 			"symbol", req.Symbol,
 			"side", req.Side,
@@ -101,13 +109,28 @@ func (b *BinanceLiveBroker) Place(ctx context.Context, req exchange.OrderRequest
 	return out, nil
 }
 
-// Cancel cancels on Binance (paper market fills are already complete).
-func (b *BinanceLiveBroker) Cancel(ctx context.Context, symbol exchange.Symbol, orderID string) error {
-	return b.rest.Cancel(ctx, symbol, orderID)
+// Cancel cancels on the live venue (paper market fills are already complete).
+func (b *LiveBroker) Cancel(ctx context.Context, symbol exchange.Symbol, orderID string) error {
+	return b.venue.Cancel(ctx, symbol, orderID)
 }
 
-// REST exposes the shared signed client (positions / account).
-func (b *BinanceLiveBroker) REST() *binance.REST { return b.rest }
+// Positions delegates to the venue.
+func (b *LiveBroker) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]exchange.Position, error) {
+	return b.venue.Positions(ctx, symbols...)
+}
 
-var _ exchange.OrderRouter = (*BinanceLiveBroker)(nil)
-var _ Broker = (*BinanceLiveBroker)(nil)
+// Balances delegates to the venue.
+func (b *LiveBroker) Balances(ctx context.Context) (exchange.BalanceSnapshot, error) {
+	return b.venue.Balances(ctx)
+}
+
+// Venue exposes the shared signed adapter (ops / tests).
+func (b *LiveBroker) Venue() exchange.TradingVenue { return b.venue }
+
+var _ exchange.OrderRouter = (*LiveBroker)(nil)
+var _ Broker = (*LiveBroker)(nil)
+var _ AccountQuerier = (*LiveBroker)(nil)
+
+// BinanceLiveBroker is an alias retained for older call sites / docs.
+// Prefer NewLiveBroker with a TradingVenue.
+type BinanceLiveBroker = LiveBroker

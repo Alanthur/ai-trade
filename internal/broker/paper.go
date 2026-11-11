@@ -8,17 +8,26 @@ import (
 )
 
 // PaperBroker routes orders exclusively to the local paper engine.
+// Shared across all exchange.name values — paper is venue-agnostic.
 type PaperBroker struct {
-	router *paper.Router
+	router    *paper.Router
+	venueName string
 }
 
 // NewPaperBroker wraps a paper engine as a Broker.
-func NewPaperBroker(engine *paper.Engine) *PaperBroker {
-	return &PaperBroker{router: paper.NewRouter(engine)}
+// venueName is the configured exchange.name (default binance) for banners/logs.
+func NewPaperBroker(engine *paper.Engine, venueName string) *PaperBroker {
+	return &PaperBroker{
+		router:    paper.NewRouter(engine),
+		venueName: NormalizeName(venueName),
+	}
 }
 
 // Mode always returns paper.
 func (b *PaperBroker) Mode() Mode { return ModePaper }
+
+// VenueName returns the configured exchange.name.
+func (b *PaperBroker) VenueName() string { return b.venueName }
 
 // Place delegates to the paper matcher.
 func (b *PaperBroker) Place(ctx context.Context, req exchange.OrderRequest) (exchange.OrderAck, error) {

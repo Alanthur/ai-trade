@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.27.1-binance-us-index"
+const Version = "0.28.0-multi-exchange"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -19,7 +19,7 @@ type Root struct {
 	// SymbolSets names reusable tradeable lists (crypto, us_index). Strategies may
 	// reference them via symbol_set. Expanded into Symbols for market-data subscribe.
 	SymbolSets map[string][]string `yaml:"symbol_sets"`
-	// Exchange selects paper vs Binance USDT-M live execution (default auto → paper).
+	// Exchange selects venue (binance|gate) + paper vs live execution (default auto → paper).
 	Exchange ExchangeConfig `yaml:"exchange"`
 	// Execution holds cross-cutting open/exit toggles (invert losers, etc.).
 	Execution ExecutionConfig `yaml:"execution"`
@@ -78,16 +78,20 @@ type ExecutionConfig struct {
 	InvertSignal bool `yaml:"invert_signal"`
 }
 
-// ExchangeConfig controls paper vs live order routing (Binance USDT-M).
-// Conservative default: mode=auto, live_trading_enabled=false, empty keys → PAPER.
-// Env BINANCE_API_KEY / BINANCE_API_SECRET win over YAML api_key / api_secret (keep secrets out of git).
+// ExchangeConfig controls paper vs live order routing across pluggable venues.
+// Conservative default: name=binance, mode=auto, live_trading_enabled=false, empty keys → PAPER.
+// Prefer env secrets over YAML (never commit real keys).
 type ExchangeConfig struct {
+	// Name selects the live adapter: binance | gate (default binance). Paper engine is shared.
+	Name string `yaml:"name"`
 	// Mode: auto | paper | live (default auto).
 	Mode string `yaml:"mode"`
 	// LiveTradingEnabled is a hard safety latch; live requires this AND non-empty keys.
 	// Keys alone without this flag stay on paper (with a startup warning).
 	LiveTradingEnabled bool `yaml:"live_trading_enabled"`
 	Binance            BinanceKeysConfig `yaml:"binance"`
+	// Gate is scaffold-only until REST trading is implemented; safe to leave empty.
+	Gate GateKeysConfig `yaml:"gate"`
 }
 
 // BinanceKeysConfig holds optional YAML keys (prefer env) for USDT-M trading.
@@ -97,6 +101,19 @@ type BinanceKeysConfig struct {
 	APIKeyEnv    string `yaml:"api_key_env"`    // default BINANCE_API_KEY
 	APISecretEnv string `yaml:"api_secret_env"` // default BINANCE_API_SECRET
 	// UseTestnet forces futures testnet REST hosts when true.
+	UseTestnet bool `yaml:"use_testnet"`
+}
+
+// GateKeysConfig holds optional YAML keys (prefer env) for Gate.io USDT futures.
+// Live trading is scaffold-only — see internal/exchange/gate.
+type GateKeysConfig struct {
+	APIKey       string `yaml:"api_key"`
+	APISecret    string `yaml:"api_secret"`
+	APIKeyEnv    string `yaml:"api_key_env"`    // default GATE_API_KEY
+	APISecretEnv string `yaml:"api_secret_env"` // default GATE_API_SECRET
+	// Settle is futures settle currency (default usdt).
+	Settle string `yaml:"settle"`
+	// UseTestnet forces Gate futures testnet REST hosts when true.
 	UseTestnet bool `yaml:"use_testnet"`
 }
 
@@ -189,6 +206,7 @@ type MarketConfig struct {
 // defaultExchange returns conservative paper-first exchange settings.
 func defaultExchange() ExchangeConfig {
 	return ExchangeConfig{
+		Name:               "binance",
 		Mode:               "auto",
 		LiveTradingEnabled: false,
 		Binance: BinanceKeysConfig{
@@ -196,6 +214,14 @@ func defaultExchange() ExchangeConfig {
 			APISecret:    "",
 			APIKeyEnv:    "BINANCE_API_KEY",
 			APISecretEnv: "BINANCE_API_SECRET",
+			UseTestnet:   false,
+		},
+		Gate: GateKeysConfig{
+			APIKey:       "",
+			APISecret:    "",
+			APIKeyEnv:    "GATE_API_KEY",
+			APISecretEnv: "GATE_API_SECRET",
+			Settle:       "usdt",
 			UseTestnet:   false,
 		},
 	}
@@ -1183,13 +1209,20 @@ func mergeTelegram(base, overlay TelegramConfig) TelegramConfig {
 
 func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	out := base
+	if overlay.Name != "" {
+		out.Name = overlay.Name
+	}
 	if overlay.Mode != "" {
 		out.Mode = overlay.Mode
 	}
-	// LiveTradingEnabled is bool; honor explicit true, and false when mode/binance block present.
-	if overlay.Mode != "" || overlay.LiveTradingEnabled || overlay.Binance.APIKey != "" ||
-		overlay.Binance.APISecret != "" || overlay.Binance.APIKeyEnv != "" ||
-		overlay.Binance.APISecretEnv != "" || overlay.Binance.UseTestnet {
+	// LiveTradingEnabled is bool; honor explicit true, and false when mode/keys block present.
+	if overlay.Name != "" || overlay.Mode != "" || overlay.LiveTradingEnabled ||
+		overlay.Binance.APIKey != "" || overlay.Binance.APISecret != "" ||
+		overlay.Binance.APIKeyEnv != "" || overlay.Binance.APISecretEnv != "" ||
+		overlay.Binance.UseTestnet ||
+		overlay.Gate.APIKey != "" || overlay.Gate.APISecret != "" ||
+		overlay.Gate.APIKeyEnv != "" || overlay.Gate.APISecretEnv != "" ||
+		overlay.Gate.Settle != "" || overlay.Gate.UseTestnet {
 		out.LiveTradingEnabled = overlay.LiveTradingEnabled
 	}
 	if overlay.Binance.APIKey != "" {
@@ -1206,6 +1239,24 @@ func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	}
 	if overlay.Binance.UseTestnet {
 		out.Binance.UseTestnet = true
+	}
+	if overlay.Gate.APIKey != "" {
+		out.Gate.APIKey = overlay.Gate.APIKey
+	}
+	if overlay.Gate.APISecret != "" {
+		out.Gate.APISecret = overlay.Gate.APISecret
+	}
+	if overlay.Gate.APIKeyEnv != "" {
+		out.Gate.APIKeyEnv = overlay.Gate.APIKeyEnv
+	}
+	if overlay.Gate.APISecretEnv != "" {
+		out.Gate.APISecretEnv = overlay.Gate.APISecretEnv
+	}
+	if overlay.Gate.Settle != "" {
+		out.Gate.Settle = overlay.Gate.Settle
+	}
+	if overlay.Gate.UseTestnet {
+		out.Gate.UseTestnet = true
 	}
 	return out
 }
@@ -1535,6 +1586,9 @@ func applyTelegramDefaults(t *TelegramConfig) {
 
 func applyExchangeDefaults(e *ExchangeConfig) {
 	def := defaultExchange()
+	if strings.TrimSpace(e.Name) == "" {
+		e.Name = def.Name
+	}
 	if strings.TrimSpace(e.Mode) == "" {
 		e.Mode = def.Mode
 	}
@@ -1543,6 +1597,15 @@ func applyExchangeDefaults(e *ExchangeConfig) {
 	}
 	if e.Binance.APISecretEnv == "" {
 		e.Binance.APISecretEnv = def.Binance.APISecretEnv
+	}
+	if e.Gate.APIKeyEnv == "" {
+		e.Gate.APIKeyEnv = def.Gate.APIKeyEnv
+	}
+	if e.Gate.APISecretEnv == "" {
+		e.Gate.APISecretEnv = def.Gate.APISecretEnv
+	}
+	if strings.TrimSpace(e.Gate.Settle) == "" {
+		e.Gate.Settle = def.Gate.Settle
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 
 // REST is a signed Binance USDT-M Futures client (order / cancel / position / account).
 // Public market data remains on Feed (WS); this client is for private trading only.
+// Implements exchange.TradingVenue.
 type REST struct {
 	cli        *futures.Client
 	log        *slog.Logger
@@ -23,6 +24,18 @@ type REST struct {
 
 	levMu sync.Mutex
 	lev   map[string]int // last set leverage per symbol
+}
+
+// Name implements exchange.TradingVenue.
+func (r *REST) Name() string { return "binance" }
+
+// MapSymbol implements exchange.TradingVenue (USDT-M uses canonical BTCUSDT ids).
+func (r *REST) MapSymbol(canonical exchange.Symbol) (string, error) {
+	s := strings.ToUpper(strings.TrimSpace(string(canonical)))
+	if s == "" {
+		return "", fmt.Errorf("binance: empty symbol")
+	}
+	return s, nil
 }
 
 // RESTConfig wires API credentials.
@@ -146,19 +159,14 @@ func (r *REST) Cancel(ctx context.Context, symbol exchange.Symbol, orderID strin
 	return nil
 }
 
-// Position is a normalized one-way USDT-M position snapshot.
-type Position struct {
-	Symbol           exchange.Symbol
-	PositionAmt      string // signed: >0 long, <0 short
-	EntryPrice       string
-	MarkPrice        string
-	UnrealizedProfit string
-	Leverage         string
-	Notional         string
-}
+// Position is an alias for exchange.Position (kept for older call sites).
+type Position = exchange.Position
+
+// AccountSnapshot is an alias for exchange.BalanceSnapshot.
+type AccountSnapshot = exchange.BalanceSnapshot
 
 // Positions returns non-zero positions (optionally filtered to symbols).
-func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]Position, error) {
+func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]exchange.Position, error) {
 	if r == nil || r.cli == nil {
 		return nil, fmt.Errorf("binance REST: nil client")
 	}
@@ -174,7 +182,7 @@ func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]Pos
 	for _, s := range symbols {
 		want[strings.ToUpper(string(s))] = true
 	}
-	out := make([]Position, 0, len(rows))
+	out := make([]exchange.Position, 0, len(rows))
 	for _, row := range rows {
 		amt, err := decimal.NewFromString(row.PositionAmt)
 		if err != nil || amt.IsZero() {
@@ -184,7 +192,7 @@ func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]Pos
 		if len(want) > 0 && !want[sym] {
 			continue
 		}
-		out = append(out, Position{
+		out = append(out, exchange.Position{
 			Symbol:           exchange.Symbol(sym),
 			PositionAmt:      row.PositionAmt,
 			EntryPrice:       row.EntryPrice,
@@ -197,30 +205,64 @@ func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]Pos
 	return out, nil
 }
 
-// AccountSnapshot is a compact USDT-M account view.
-type AccountSnapshot struct {
-	TotalWalletBalance string
-	AvailableBalance   string
-	TotalUnrealizedPnL string
-	TotalMarginBalance string
+// Balances implements exchange.TradingVenue (futures wallet / margin).
+func (r *REST) Balances(ctx context.Context) (exchange.BalanceSnapshot, error) {
+	return r.Account(ctx)
 }
 
 // Account fetches futures account balances / margin.
-func (r *REST) Account(ctx context.Context) (AccountSnapshot, error) {
+func (r *REST) Account(ctx context.Context) (exchange.BalanceSnapshot, error) {
 	if r == nil || r.cli == nil {
-		return AccountSnapshot{}, fmt.Errorf("binance REST: nil client")
+		return exchange.BalanceSnapshot{}, fmt.Errorf("binance REST: nil client")
 	}
 	acc, err := r.cli.NewGetAccountService().Do(ctx)
 	if err != nil {
-		return AccountSnapshot{}, fmt.Errorf("binance account: %w", err)
+		return exchange.BalanceSnapshot{}, fmt.Errorf("binance account: %w", err)
 	}
-	return AccountSnapshot{
+	return exchange.BalanceSnapshot{
 		TotalWalletBalance: acc.TotalWalletBalance,
 		AvailableBalance:   acc.AvailableBalance,
 		TotalUnrealizedPnL: acc.TotalUnrealizedProfit,
 		TotalMarginBalance: acc.TotalMarginBalance,
 	}, nil
 }
+
+// QueryOrder fetches an order by exchange id (numeric) or client order id.
+func (r *REST) QueryOrder(ctx context.Context, symbol exchange.Symbol, orderID string) (exchange.OrderAck, error) {
+	if r == nil || r.cli == nil {
+		return exchange.OrderAck{}, fmt.Errorf("binance REST: nil client")
+	}
+	sym := strings.ToUpper(string(symbol))
+	id := strings.TrimSpace(orderID)
+	if id == "" {
+		return exchange.OrderAck{}, fmt.Errorf("binance query: empty order id")
+	}
+	svc := r.cli.NewGetOrderService().Symbol(sym)
+	if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+		svc = svc.OrderID(n)
+	} else {
+		svc = svc.OrigClientOrderID(id)
+	}
+	res, err := svc.Do(ctx)
+	if err != nil {
+		return exchange.OrderAck{}, fmt.Errorf("binance query order: %w", err)
+	}
+	avg := strings.TrimSpace(res.AvgPrice)
+	if avg == "" || avg == "0" || avg == "0.00" {
+		avg = avgFromCumQuote(res.CumQuote, res.ExecutedQuantity)
+	}
+	return exchange.OrderAck{
+		ClientID:  res.ClientOrderID,
+		OrderID:   strconv.FormatInt(res.OrderID, 10),
+		Status:    string(res.Status),
+		FilledQty: res.ExecutedQuantity,
+		AvgPrice:  avg,
+		Symbol:    exchange.Symbol(sym),
+		Message:   "query",
+	}, nil
+}
+
+var _ exchange.TradingVenue = (*REST)(nil)
 
 func (r *REST) ensureLeverage(ctx context.Context, symbol string, lev int) error {
 	if lev <= 0 {

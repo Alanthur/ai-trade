@@ -1,8 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.27.1 binance-us-index (2026-11-11): US strategies trade Binance TradFi index perps
-# (SPYUSDT + QQQUSDT only). Dow/DIA equity TradFi not listed — skip IWM/Russell.
-# Prior: 0.27.0 (+IWM); 0.26.1 macro-fed-speech; 0.26.0 macro-event-scalp.
+# v0.28.0 multi-exchange (2026-11-12): pluggable broker venues (binance production, gate scaffold).
+# Prior: 0.27.1 binance-us-index (SPYUSDT+QQQUSDT); 0.26.1 macro-fed-speech.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -26,11 +25,13 @@ symbol_sets:
     - SPYUSDT   # S&P 500 via SPY ETF
     - QQQUSDT   # Nasdaq-100 via QQQ ETF
 
-# Execution venue: paper (default) vs Binance USDT-M live.
-# Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret.
-# Prefer env BINANCE_API_KEY / BINANCE_API_SECRET over YAML (never commit real keys).
+# Execution venue: paper (default) vs live on the selected exchange adapter.
+# name selects the live adapter (binance production | gate scaffold). Paper engine is shared.
+# Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret for that venue.
+# Prefer env secrets over YAML (never commit real keys).
 # mode=auto → LIVE only when latch+keys; otherwise PAPER. Keys alone without latch → PAPER (+ warn).
 exchange:
+  name: binance              # binance | gate
   mode: auto                 # auto | paper | live
   live_trading_enabled: false
   binance:
@@ -38,6 +39,16 @@ exchange:
     api_secret: ""
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
+    use_testnet: false
+  # Gate.io USDT futures — scaffold only (config + stubs). Leave disabled; no keys required.
+  # To enable later: implement REST in internal/exchange/gate, set name: gate,
+  # GATE_API_KEY/GATE_API_SECRET, live_trading_enabled: true.
+  gate:
+    api_key: ""
+    api_secret: ""
+    api_key_env: GATE_API_KEY
+    api_secret_env: GATE_API_SECRET
+    settle: usdt
     use_testnet: false
 
 # Cross-cutting execution toggles (paper/live shared semantics).
