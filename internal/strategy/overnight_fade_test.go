@@ -295,12 +295,88 @@ func TestOvernightFadeRTHCloseEntry(t *testing.T) {
 	}
 }
 
+func TestOvernightFadeAdaptiveNasdaqThreshold(t *testing.T) {
+	s := NewOvernightFade(OvernightFadeConfig{
+		Qty: "0.001", Leverage: 5,
+		LeadMoveBPS: 200, LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
+		EntryStartMin: 0, EntryEndMin: 90,
+		MaxOpensPerDay: 1,
+		CooldownSec: -1, LossCooldownSec: -1,
+		UseCryptoDay: boolPtr(false),
+	})
+	loc, err := usstock.NewYorkLocation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := fixedWeekdayET(loc, time.Thursday, 10, 0)
+	// Prior 3 calm days (<0.5%), move day +1.2% → should arm (calm trigger).
+	d0 := now.AddDate(0, 0, -4).Format("2006-01-02")
+	d1 := now.AddDate(0, 0, -3).Format("2006-01-02")
+	d2 := now.AddDate(0, 0, -2).Format("2006-01-02")
+	move := now.AddDate(0, 0, -1).Format("2006-01-02")
+	s.SeedLeadHistory([]string{d0, d1, d2}, []float64{20, -30, 40})
+	s.SeedPriorLead(move, 120) // 1.2% > 1% calm trigger; would fail 2% default
+
+	sigs, err := s.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "100000", EventTime: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs) != 1 || sigs[0].Side != exchange.SideSell {
+		t.Fatalf("want calm-regime fade on 1.2%% Nasdaq day, got %+v", sigs)
+	}
+
+	// Reset: prior has a ≥1% day → still need >2%; 1.2% must NOT arm.
+	s2 := NewOvernightFade(OvernightFadeConfig{
+		Qty: "0.001", Leverage: 5,
+		LeadMoveBPS: 200, LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
+		EntryStartMin: 0, EntryEndMin: 90,
+		MaxOpensPerDay: 1,
+		CooldownSec: -1, LossCooldownSec: -1,
+		UseCryptoDay: boolPtr(false),
+	})
+	s2.SeedLeadHistory([]string{d0, d1, d2}, []float64{20, 120, 40}) // mid day 1.2% ≥1%
+	s2.SeedPriorLead(move, 120)
+	sigs2, err := s2.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "100000", EventTime: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs2) != 0 {
+		t.Fatalf("want reject 1.2%% when prior had ≥1%% day, got %+v", sigs2)
+	}
+
+	// Same volatile prior, but today 2.1% → arm.
+	s3 := NewOvernightFade(OvernightFadeConfig{
+		Qty: "0.001", Leverage: 5,
+		LeadMoveBPS: 200, LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
+		EntryStartMin: 0, EntryEndMin: 90,
+		MaxOpensPerDay: 1,
+		CooldownSec: -1, LossCooldownSec: -1,
+		UseCryptoDay: boolPtr(false),
+	})
+	s3.SeedLeadHistory([]string{d0, d1, d2}, []float64{20, 120, 40})
+	s3.SeedPriorLead(move, 210)
+	sigs3, err := s3.OnMark(context.Background(), exchange.MarkPrice{
+		Symbol: "BTCUSDT", Price: "100000", EventTime: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs3) != 1 {
+		t.Fatalf("want fade when |r|>2%% even after volatile prior, got %+v", sigs3)
+	}
+}
+
 func TestOvernightFadeName(t *testing.T) {
 	if NewOvernightFade(OvernightFadeConfig{}).Name() != "overnight_fade" {
 		t.Fatal("bad name")
 	}
 	of := NewOvernightFade(OvernightFadeConfig{})
-	if of.cfg.LargeMoveBPS != 200 || of.cfg.SundayExitHourET != 20 || of.cfg.MaxOpensPerDay != 1 || of.cfg.CloseWindowMin != 15 {
+	if of.cfg.LeadMoveBPS != 200 || of.cfg.LeadCalmBPS != 50 || of.cfg.LeadCalmTriggerBPS != 100 ||
+		of.cfg.SundayExitHourET != 20 || of.cfg.MaxOpensPerDay != 1 || of.cfg.CloseWindowMin != 15 {
 		t.Fatalf("defaults unexpected: %+v", of.cfg)
 	}
 }

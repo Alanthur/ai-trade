@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,12 +15,11 @@ import (
 )
 
 // OvernightFadeConfig parameterizes next-ET-day fade after a large prior-day move.
-// Primary thesis: large US-Eastern calendar-day moves (crypto mark and/or SPY/QQQ
-// lead) often partially reverse into the next session; Friday spikes get a mild
-// weekend / Monday boost. Own book only — does not gate other strategies.
-//
-// Discipline: large-move only, one-shot open+close per signal cycle, low frequency
-// (max_opens_per_day), and weekend entries are force-closed by Sunday evening ET.
+// Large-move definition is Nasdaq-led (QQQ/NDX preferred):
+//   - default: |day return| > LeadMoveBPS (200 = 2%)
+//   - if prior LeadLookbackDays trading days each had |r| < LeadCalmBPS (50 = 0.5%),
+//     then |day return| > LeadCalmTriggerBPS (100 = 1%) counts
+//   - if any of those prior days had |r| ≥ 1% (or ≥ calm ceiling), keep the 2% bar
 //
 // Two entry windows (either may fire; same cycle still one-shot):
 //  1) rth_close — minutes after US 16:00 ET when same-day move is large (post-close fade)
@@ -27,10 +27,16 @@ import (
 type OvernightFadeConfig struct {
 	Qty      string
 	Leverage int
-	// LargeMoveBPS: |prior ET-day crypto open→close| to arm a fade (default 200 = 2%).
+	// LargeMoveBPS: optional crypto day |return| confirm (default 200). Nasdaq lead is authoritative.
 	LargeMoveBPS float64
-	// LeadMoveBPS: |prior RTH SPY/QQQ avg open→close| to arm (default 100).
+	// LeadMoveBPS: default Nasdaq large-move bar in bps (default 200 = 2%). Strictly greater-than.
 	LeadMoveBPS float64
+	// LeadCalmBPS: prior-day |r| must be < this to count as "calm" (default 50 = 0.5%).
+	LeadCalmBPS float64
+	// LeadCalmTriggerBPS: when prior lookback days are all calm, today must exceed this (default 100 = 1%).
+	LeadCalmTriggerBPS float64
+	// LeadLookbackDays: prior trading days for calm check (default 3).
+	LeadLookbackDays int
 	UseCryptoDay *bool
 	UseLeadDay   *bool
 	RequireBoth  *bool
@@ -41,7 +47,7 @@ type OvernightFadeConfig struct {
 	CloseEntry *bool
 	// CloseWindowMin: minutes after 16:00 ET to accept close-fade opens (default 15).
 	CloseWindowMin int
-	// FridayThresholdMult: multiply thresholds on Friday source days (default 0.85).
+	// FridayThresholdMult: optional size/legacy mult (default 0.85). Does NOT lower Nasdaq bar.
 	FridayThresholdMult float64
 	// FridaySizeMult: multiply qty when fading a Friday large move (default 1.15).
 	FridaySizeMult float64
@@ -112,6 +118,8 @@ type OvernightFade struct {
 	priorLeadFri bool
 	hasLead      bool
 	lead         usstock.LeadSnapshot
+	// leadHist: locked Nasdaq (QQQ-prefer) signed day returns, ascending by day.
+	leadHist []leadDayRet
 
 	armDay       string
 	armSourceDay string // move day that armed this cycle
@@ -153,7 +161,16 @@ func NewOvernightFade(cfg OvernightFadeConfig) *OvernightFade {
 		cfg.LargeMoveBPS = 200
 	}
 	if cfg.LeadMoveBPS <= 0 {
-		cfg.LeadMoveBPS = 100
+		cfg.LeadMoveBPS = 200 // Nasdaq default >2%
+	}
+	if cfg.LeadCalmBPS <= 0 {
+		cfg.LeadCalmBPS = 50 // <0.5%
+	}
+	if cfg.LeadCalmTriggerBPS <= 0 {
+		cfg.LeadCalmTriggerBPS = 100 // >1% when prior 3 calm
+	}
+	if cfg.LeadLookbackDays <= 0 {
+		cfg.LeadLookbackDays = 3
 	}
 	if cfg.EntryStartMin < 0 {
 		cfg.EntryStartMin = 0
@@ -218,15 +235,15 @@ func NewOvernightFade(cfg OvernightFadeConfig) *OvernightFade {
 
 func (s *OvernightFade) Name() string { return "overnight_fade" }
 
-// SetLead receives Yahoo SPY/QQQ RTH lead and tracks session open→close for day return.
+// SetLead receives Yahoo SPY/QQQ RTH lead and tracks Nasdaq-prefer session open→close.
 func (s *OvernightFade) SetLead(lead usstock.LeadSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lead = lead
 	s.hasLead = true
 
-	avgPx := leadAvgPrice(lead)
-	if avgPx <= 0 {
+	px := leadNasdaqPrice(lead)
+	if px <= 0 {
 		if !lead.SessionOpen {
 			s.finalizeLeadDayLocked(lead.At)
 		}
@@ -240,11 +257,11 @@ func (s *OvernightFade) SetLead(lead usstock.LeadSnapshot) {
 				s.lockLeadReturnLocked(s.leadDayKey, s.leadOpenPx, s.leadClosePx)
 			}
 			s.leadDayKey = day
-			s.leadOpenPx = avgPx
-			s.leadClosePx = avgPx
+			s.leadOpenPx = px
+			s.leadClosePx = px
 			s.leadHasOpen = true
 		} else {
-			s.leadClosePx = avgPx
+			s.leadClosePx = px
 		}
 		return
 	}
@@ -271,8 +288,79 @@ func (s *OvernightFade) lockLeadReturnLocked(day string, openPx, closePx float64
 	s.priorLeadBPS = bps
 	s.priorLeadDay = day
 	s.priorLeadFri = isFridayET(day)
+	s.appendLeadHistLocked(day, bps)
+	thr := s.leadThresholdBPSLocked(day)
 	slog.Info("overnight_fade lead day locked",
-		"day", day, "bps", fmt.Sprintf("%+.1f", bps), "friday", s.priorLeadFri)
+		"day", day, "bps", fmt.Sprintf("%+.1f", bps), "friday", s.priorLeadFri,
+		"large_thr_bps", fmt.Sprintf("%.0f", thr), "large", math.Abs(bps) > thr)
+}
+
+type leadDayRet struct {
+	day string
+	bps float64
+}
+
+func (s *OvernightFade) appendLeadHistLocked(day string, bps float64) {
+	if day == "" {
+		return
+	}
+	// Replace same day if re-locked; else append in order.
+	for i := range s.leadHist {
+		if s.leadHist[i].day == day {
+			s.leadHist[i].bps = bps
+			return
+		}
+	}
+	s.leadHist = append(s.leadHist, leadDayRet{day: day, bps: bps})
+	// Keep a small buffer beyond lookback.
+	max := s.cfg.LeadLookbackDays + 5
+	if max < 8 {
+		max = 8
+	}
+	if len(s.leadHist) > max {
+		s.leadHist = s.leadHist[len(s.leadHist)-max:]
+	}
+}
+
+// leadThresholdBPSLocked returns the Nasdaq large-move bar for forDay (bps, exclusive).
+// Prior LeadLookbackDays trading days all |r| < LeadCalmBPS → LeadCalmTriggerBPS; else LeadMoveBPS.
+func (s *OvernightFade) leadThresholdBPSLocked(forDay string) float64 {
+	def := s.cfg.LeadMoveBPS
+	if def <= 0 {
+		def = 200
+	}
+	calmMax := s.cfg.LeadCalmBPS
+	if calmMax <= 0 {
+		calmMax = 50
+	}
+	calmTrig := s.cfg.LeadCalmTriggerBPS
+	if calmTrig <= 0 {
+		calmTrig = 100
+	}
+	lookback := s.cfg.LeadLookbackDays
+	if lookback <= 0 {
+		lookback = 3
+	}
+	var prior []float64
+	for _, d := range s.leadHist {
+		if d.day < forDay {
+			prior = append(prior, math.Abs(d.bps))
+		}
+	}
+	if len(prior) < lookback {
+		return def
+	}
+	prior = prior[len(prior)-lookback:]
+	for _, a := range prior {
+		if a >= calmMax {
+			return def
+		}
+	}
+	return calmTrig
+}
+
+func (s *OvernightFade) leadIsLargeLocked(forDay string, bps float64) bool {
+	return math.Abs(bps) > s.leadThresholdBPSLocked(forDay)
 }
 
 func (s *OvernightFade) LatestLead() (usstock.LeadSnapshot, bool) {
@@ -525,17 +613,22 @@ func (s *OvernightFade) inRTHCloseWindowLocked(now time.Time) bool {
 	return mins >= rthCloseMinutes && mins <= rthCloseMinutes+win
 }
 
-// maybeArmCloseLocked arms a same-day fade when RTH just closed on a large move.
+// maybeArmCloseLocked arms a same-day fade when RTH just closed on a Nasdaq large move.
 func (s *OvernightFade) maybeArmCloseLocked(symbol exchange.Symbol, today string, px float64, now time.Time) {
 	if !s.cfg.closeEntryOn() || !s.inRTHCloseWindowLocked(now) {
 		return
 	}
 	friday := isFridayET(today)
-	thrCrypto := s.cfg.LargeMoveBPS
-	thrLead := s.cfg.LeadMoveBPS
-	if friday {
-		thrCrypto *= s.cfg.FridayThresholdMult
-		thrLead *= s.cfg.FridayThresholdMult
+
+	var leadBPS float64
+	leadOK := false
+	if s.cfg.leadOn() {
+		if s.priorLeadDay == today {
+			leadBPS = s.priorLeadBPS
+		} else if s.leadHasOpen && s.leadDayKey == today && s.leadOpenPx > 0 && s.leadClosePx > 0 {
+			leadBPS = (s.leadClosePx - s.leadOpenPx) / s.leadOpenPx * 10000
+		}
+		leadOK = leadBPS != 0 && s.leadIsLargeLocked(today, leadBPS)
 	}
 
 	var cryptoBPS float64
@@ -544,20 +637,16 @@ func (s *OvernightFade) maybeArmCloseLocked(symbol exchange.Symbol, today string
 		openPx := s.cryptoOpen[symbol]
 		if openPx > 0 && px > 0 && s.cryptoDayKey[symbol] == today {
 			cryptoBPS = (px - openPx) / openPx * 10000
-			cryptoOK = math.Abs(cryptoBPS) >= thrCrypto
+			cryptoOK = math.Abs(cryptoBPS) > s.cfg.LargeMoveBPS
 		}
 	}
 
-	var leadBPS float64
-	leadOK := false
-	if s.cfg.leadOn() {
-		if s.priorLeadDay == today {
-			leadBPS = s.priorLeadBPS
-			leadOK = math.Abs(leadBPS) >= thrLead
-		} else if s.leadHasOpen && s.leadDayKey == today && s.leadOpenPx > 0 && s.leadClosePx > 0 {
-			leadBPS = (s.leadClosePx - s.leadOpenPx) / s.leadOpenPx * 10000
-			leadOK = math.Abs(leadBPS) >= thrLead
-		}
+	// Nasdaq lead is authoritative when enabled; crypto alone cannot arm.
+	if s.cfg.leadOn() && !leadOK {
+		return
+	}
+	if !s.cfg.leadOn() && !cryptoOK {
+		return
 	}
 
 	armed, dir, bps, src, srcDay := s.pickArm(cryptoOK, leadOK, cryptoBPS, leadBPS, today, today)
@@ -582,6 +671,7 @@ func (s *OvernightFade) maybeArmCloseLocked(symbol exchange.Symbol, today string
 		slog.Info("overnight_fade armed",
 			"mode", "rth_close", "day", today, "source_day", srcDay, "dir", dir,
 			"bps", fmt.Sprintf("%+.1f", bps), "src", src, "friday", friday,
+			"ndx_thr_bps", fmt.Sprintf("%.0f", s.leadThresholdBPSLocked(today)),
 			"symbol", string(symbol))
 	}
 }
@@ -598,18 +688,17 @@ func (s *OvernightFade) maybeArmLocked(symbol exchange.Symbol, today string, now
 	leadOK := false
 
 	if s.cfg.cryptoOn() && cryptoDay != "" && s.isValidEntryDay(cryptoDay, cryptoFri, today) {
-		thr := s.cfg.LargeMoveBPS
-		if cryptoFri {
-			thr *= s.cfg.FridayThresholdMult
-		}
-		cryptoOK = math.Abs(cryptoBPS) >= thr
+		cryptoOK = math.Abs(cryptoBPS) > s.cfg.LargeMoveBPS
 	}
 	if s.cfg.leadOn() && leadDay != "" && s.isValidEntryDay(leadDay, leadFri, today) {
-		thr := s.cfg.LeadMoveBPS
-		if leadFri {
-			thr *= s.cfg.FridayThresholdMult
-		}
-		leadOK = math.Abs(leadBPS) >= thr
+		leadOK = s.leadIsLargeLocked(leadDay, leadBPS)
+	}
+
+	if s.cfg.leadOn() && !leadOK {
+		return
+	}
+	if !s.cfg.leadOn() && !cryptoOK {
+		return
 	}
 
 	armed, dir, bps, src, srcDay := s.pickArm(cryptoOK, leadOK, cryptoBPS, leadBPS, cryptoDay, leadDay)
@@ -633,9 +722,14 @@ func (s *OvernightFade) maybeArmLocked(symbol exchange.Symbol, today string, now
 	s.armMode = "next_day"
 	if now.Sub(s.lastArmLog) > 30*time.Second {
 		s.lastArmLog = now
+		thrDay := leadDay
+		if thrDay == "" {
+			thrDay = srcDay
+		}
 		slog.Info("overnight_fade armed",
 			"mode", "next_day", "day", today, "source_day", srcDay, "dir", dir,
 			"bps", fmt.Sprintf("%+.1f", bps), "src", src, "friday", friday,
+			"ndx_thr_bps", fmt.Sprintf("%.0f", s.leadThresholdBPSLocked(thrDay)),
 			"symbol", string(symbol))
 	}
 }
@@ -802,6 +896,17 @@ func leadAvgPrice(lead usstock.LeadSnapshot) float64 {
 	return sum / float64(n)
 }
 
+// leadNasdaqPrice prefers QQQ/NDX; falls back to equal-weight lead average.
+func leadNasdaqPrice(lead usstock.LeadSnapshot) float64 {
+	for _, sm := range lead.Symbols {
+		u := strings.ToUpper(strings.TrimSpace(sm.Symbol))
+		if (u == "QQQ" || u == "NDX" || u == "^NDX") && sm.Price > 0 {
+			return sm.Price
+		}
+	}
+	return leadAvgPrice(lead)
+}
+
 func signInt(v float64) int {
 	if v > 0 {
 		return 1
@@ -889,6 +994,21 @@ func (s *OvernightFade) SeedPriorLead(day string, bps float64) {
 	s.priorLeadDay = day
 	s.priorLeadFri = isFridayET(day)
 	s.hasLead = true
+	s.appendLeadHistLocked(day, bps)
+}
+
+// SeedLeadHistory injects prior Nasdaq day returns (ascending) for adaptive threshold tests.
+func (s *OvernightFade) SeedLeadHistory(days []string, bps []float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.leadHist = s.leadHist[:0]
+	for i := range days {
+		b := 0.0
+		if i < len(bps) {
+			b = bps[i]
+		}
+		s.appendLeadHistLocked(days[i], b)
+	}
 }
 
 // ForceArm sets the armed fade state for tests.

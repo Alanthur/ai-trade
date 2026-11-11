@@ -378,7 +378,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
 - [x] `short_term_reversal` 美股开盘反转独立账本（ORR/晨间缺口风格；成交意愿仅确认；0.23.0）
 - [x] Telegram 多群 + 个人私聊 fan-out（逗号多 ID；合并去重；单失败不阻断；0.24.0）
-- [x] `overnight_fade` 隔夜大涨跌次日回吐（RTH收盘窗 + 次日00:00ET窗 + 周日20:00ET强平；0.25.2）
+- [x] `overnight_fade` 隔夜大涨跌次日回吐（纳指自适应大波动 + 收盘/次日双窗 + 周日强平；0.25.3）
 
 ### 重启常驻 daemon
 

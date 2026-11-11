@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.25.2-overnight-fade-rth-close"
+const Version = "0.25.3-overnight-fade-ndx-large"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -568,21 +568,24 @@ type StrategyConfig struct {
 	SupportLookback    int      `yaml:"support_lookback"` // reserved / unused by STR
 
 	// Overnight fade / next-day reversal after large prior ET-day move
-	LargeMoveBPS        float64 `yaml:"large_move_bps"`
-	LeadMoveBPS         float64 `yaml:"lead_move_bps"`
-	UseCryptoDay        *bool   `yaml:"use_crypto_day"`
-	UseLeadDay          *bool   `yaml:"use_lead_day"`
-	RequireBoth         *bool   `yaml:"require_both"`
-	EntryStartMin       int     `yaml:"entry_start_min"`
-	EntryEndMin         int     `yaml:"entry_end_min"`
-	WeekendEntry        *bool   `yaml:"weekend_entry"`
-	CloseEntry          *bool   `yaml:"close_entry"`
-	CloseWindowMin      int     `yaml:"close_window_min"`
-	FridayThresholdMult float64 `yaml:"friday_threshold_mult"`
-	FridaySizeMult      float64 `yaml:"friday_size_mult"`
-	SundayExitHourET    int     `yaml:"sunday_exit_hour_et"`
-	SundayExitMinET     int     `yaml:"sunday_exit_min_et"`
-	MaxOpensPerDay      int     `yaml:"max_opens_per_day"`
+	LargeMoveBPS         float64 `yaml:"large_move_bps"`
+	LeadMoveBPS          float64 `yaml:"lead_move_bps"`
+	LeadCalmBPS          float64 `yaml:"lead_calm_bps"`
+	LeadCalmTriggerBPS   float64 `yaml:"lead_calm_trigger_bps"`
+	LeadLookbackDays     int     `yaml:"lead_lookback_days"`
+	UseCryptoDay         *bool   `yaml:"use_crypto_day"`
+	UseLeadDay           *bool   `yaml:"use_lead_day"`
+	RequireBoth          *bool   `yaml:"require_both"`
+	EntryStartMin        int     `yaml:"entry_start_min"`
+	EntryEndMin          int     `yaml:"entry_end_min"`
+	WeekendEntry         *bool   `yaml:"weekend_entry"`
+	CloseEntry           *bool   `yaml:"close_entry"`
+	CloseWindowMin       int     `yaml:"close_window_min"`
+	FridayThresholdMult  float64 `yaml:"friday_threshold_mult"`
+	FridaySizeMult       float64 `yaml:"friday_size_mult"`
+	SundayExitHourET     int     `yaml:"sunday_exit_hour_et"`
+	SundayExitMinET      int     `yaml:"sunday_exit_min_et"`
+	MaxOpensPerDay       int     `yaml:"max_opens_per_day"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -793,7 +796,8 @@ func Default() Root {
 			{
 				// Prior ET-day large-move → next-day / weekend fade; own book.
 				Name: "overnight_fade", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
-				LargeMoveBPS: 200, LeadMoveBPS: 100,
+				LargeMoveBPS: 200, LeadMoveBPS: 200,
+				LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
 				EntryStartMin: 0, EntryEndMin: 90,
 				FridayThresholdMult: 0.85, FridaySizeMult: 1.15,
 				WeekendEntry: boolPtr(true),

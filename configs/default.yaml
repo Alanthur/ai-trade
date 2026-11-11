@@ -310,7 +310,11 @@ strategies:
     max_daily_loss_usdt: 30
     one_symbol_open: true
     large_move_bps: 200
-    lead_move_bps: 100
+    # Nasdaq (QQQ) large-move: default >2%; if prior 3 sessions each |r|<0.5% then >1% ok.
+    lead_move_bps: 200
+    lead_calm_bps: 50
+    lead_calm_trigger_bps: 100
+    lead_lookback_days: 3
     use_crypto_day: true
     use_lead_day: true
     require_both: false
