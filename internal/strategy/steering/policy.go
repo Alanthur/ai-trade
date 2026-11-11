@@ -76,6 +76,7 @@ func DefaultConfig() Config {
 			"supertrend":        1.0,
 			"us_session_track":     1.05, // US RTH lead; self-gated outside session
 			"short_term_reversal":  1.0,  // US-open fade; time-gated, own book
+			"overnight_fade":       1.0,  // prior-day large-move fade; own book
 			"manual":               1.0,
 		},
 	}
@@ -257,6 +258,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"supertrend":        true,
 		"us_session_track":    true,
 		"short_term_reversal": true,
+		"overnight_fade":      true,
 		"manual":              true,
 	}
 	weights := map[string]float64{
@@ -273,12 +275,13 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"supertrend":           1.0,
 		"us_session_track":     1.0,
 		"short_term_reversal":  1.0,
+		"overnight_fade":       1.0,
 		"manual":               1.0,
 	}
 	switch bias {
 	case BiasLong, BiasShort:
 		// Directional regime: favour momentum/breakout/MA; cut MR (trend fades fail).
-		// short_term_reversal stays modest — it fades the open, not chase.
+		// short_term_reversal / overnight_fade stay modest — they fade, not chase.
 		weights["tick_momentum"] = 1.45
 		weights["range_breakout"] = 1.3
 		weights["donchian_breakout"] = 1.3
@@ -287,6 +290,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["supertrend"] = 1.2
 		weights["us_session_track"] = 1.15
 		weights["short_term_reversal"] = 0.85
+		weights["overnight_fade"] = 0.8
 		weights["mean_reversion"] = 0.35
 		weights["rsi_reversion"] = 0.4
 		weights["bollinger_bounce"] = 0.4
@@ -304,6 +308,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["rsi_reversion"] = 1.05
 		weights["bollinger_bounce"] = 1.0
 		weights["short_term_reversal"] = 1.1 // open fade fits chop/exhaustion days
+		weights["overnight_fade"] = 1.15     // next-day fade fits mean-reversion days
 		weights["tick_momentum"] = 0.65
 		weights["range_breakout"] = 0.75
 		weights["donchian_breakout"] = 0.7
@@ -321,6 +326,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["poly_news"] = 0
 		weights["tick_momentum"] *= 0.7
 		weights["short_term_reversal"] *= 0.75
+		weights["overnight_fade"] *= 0.75
 		weights["range_breakout"] *= 0.7
 		weights["donchian_breakout"] *= 0.7
 		weights["mean_reversion"] *= 0.7

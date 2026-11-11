@@ -129,7 +129,7 @@ type App struct {
 	fundingMu  sync.Mutex
 	funding    map[exchange.Symbol]float64 // signed last funding rate
 
-	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track / short_term_reversal.
+	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track / short_term_reversal / overnight_fade.
 	usLead *usstock.LeadPoller
 
 	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.

@@ -8,6 +8,7 @@
 // supertrend (quant pack; pure-Go indicators, no BBGO vendor),
 // us_session_track (US RTH SPY/QQQ Yahoo lead → crypto paper only),
 // short_term_reversal (US-open impulse fade / ORR-style; flow confirm optional; own book),
+// overnight_fade (prior ET-day large-move next-day / weekend fade; own book),
 // manual.
 //
 // Each open Signal carries MoveFrac (or MoveKnown=false for poly_news) so the

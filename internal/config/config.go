@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.24.0-telegram-multi-chat"
+const Version = "0.25.0-overnight-fade"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -505,7 +505,7 @@ func (s SignalsConfig) SignalsEnabled() bool {
 type StrategyConfig struct {
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
 	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend |
-	// us_session_track | short_term_reversal | manual
+	// us_session_track | short_term_reversal | overnight_fade | manual
 	Name string `yaml:"name"`
 	// Enabled: nil/true = run; false = keep YAML entry but skip book (preferred over delete).
 	Enabled *bool `yaml:"enabled"`
@@ -566,6 +566,18 @@ type StrategyConfig struct {
 	RequireFlowConfirm *bool    `yaml:"require_flow_confirm"`
 	BuyRatioMin        float64  `yaml:"buy_ratio_min"`
 	SupportLookback    int      `yaml:"support_lookback"` // reserved / unused by STR
+
+	// Overnight fade / next-day reversal after large prior ET-day move
+	LargeMoveBPS        float64 `yaml:"large_move_bps"`
+	LeadMoveBPS         float64 `yaml:"lead_move_bps"`
+	UseCryptoDay        *bool   `yaml:"use_crypto_day"`
+	UseLeadDay          *bool   `yaml:"use_lead_day"`
+	RequireBoth         *bool   `yaml:"require_both"`
+	EntryStartMin       int     `yaml:"entry_start_min"`
+	EntryEndMin         int     `yaml:"entry_end_min"`
+	WeekendEntry        *bool   `yaml:"weekend_entry"`
+	FridayThresholdMult float64 `yaml:"friday_threshold_mult"`
+	FridaySizeMult      float64 `yaml:"friday_size_mult"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -773,6 +785,15 @@ func Default() Root {
 				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
+			{
+				// Prior ET-day large-move → next-day / weekend fade; own book.
+				Name: "overnight_fade", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				LargeMoveBPS: 150, LeadMoveBPS: 80,
+				EntryStartMin: 0, EntryEndMin: 90,
+				FridayThresholdMult: 0.75, FridaySizeMult: 1.25,
+				WeekendEntry: boolPtr(true),
+				CooldownSec: 300, LossCooldownSec: 600,
+			},
 		},
 		Signals:  defaultSignals(),
 		Charts:   defaultCharts(),
@@ -801,9 +822,9 @@ func defaultRegime() RegimeGatingConfig {
 	trendPack := []string{
 		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
 		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
-		"short_term_reversal",
+		"short_term_reversal", "overnight_fade",
 	}
-	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce", "short_term_reversal"}
+	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce", "short_term_reversal", "overnight_fade"}
 	return RegimeGatingConfig{
 		Enabled:          &on,
 		RefreshSec:       60,

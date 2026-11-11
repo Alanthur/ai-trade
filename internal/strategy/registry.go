@@ -24,6 +24,7 @@ var KnownNames = []string{
 	"supertrend",
 	"us_session_track",
 	"short_term_reversal",
+	"overnight_fade",
 	"manual",
 }
 
@@ -175,6 +176,23 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			BuyRatioMin:        cfg.BuyRatioMin,
 			CooldownSec:        cfg.CooldownSec,
 			LossCooldownSec:    cfg.LossCooldownSec,
+		}), nil
+	case "overnight_fade", "next_day_reversal", "ndr", "fade_overnight":
+		return NewOvernightFade(OvernightFadeConfig{
+			Qty:                 cfg.Qty,
+			Leverage:            cfg.Leverage,
+			LargeMoveBPS:        cfg.LargeMoveBPS,
+			LeadMoveBPS:         cfg.LeadMoveBPS,
+			UseCryptoDay:        cfg.UseCryptoDay,
+			UseLeadDay:          cfg.UseLeadDay,
+			RequireBoth:         cfg.RequireBoth,
+			EntryStartMin:       cfg.EntryStartMin,
+			EntryEndMin:         cfg.EntryEndMin,
+			WeekendEntry:        cfg.WeekendEntry,
+			FridayThresholdMult: cfg.FridayThresholdMult,
+			FridaySizeMult:      cfg.FridaySizeMult,
+			CooldownSec:         cfg.CooldownSec,
+			LossCooldownSec:     cfg.LossCooldownSec,
 		}), nil
 	case "manual":
 		return Manual{}, nil

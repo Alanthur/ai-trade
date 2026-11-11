@@ -95,11 +95,12 @@ func DefaultEngineConfig() EngineConfig {
 	trendPack := []string{
 		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
 		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
-		"short_term_reversal",
+		"short_term_reversal", "overnight_fade",
 	}
 	rangePack := []string{
 		"mean_reversion", "rsi_reversion", "bollinger_bounce",
 		"short_term_reversal", // US-open fade is time-gated; allow in chop too
+		"overnight_fade",      // next-day fade; time-gated; fits mean-reversion days
 	}
 	return EngineConfig{
 		Enabled:          true,
