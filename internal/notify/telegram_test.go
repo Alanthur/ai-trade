@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -38,6 +39,22 @@ func TestResolveDisabledWhenSecretsEmpty(t *testing.T) {
 	}
 }
 
+func TestResolveDisabledWhenNoValidDestinations(t *testing.T) {
+	on := true
+	res := Resolve(config.TelegramConfig{
+		Enabled:  &on,
+		BotToken: "tok",
+		ChatID:   " , , ",
+		DMChatID: "",
+	}, nil)
+	if res.Enabled {
+		t.Fatal("empty/whitespace destinations must disable")
+	}
+	if !strings.Contains(res.Reason, "no valid") {
+		t.Fatalf("reason=%q", res.Reason)
+	}
+}
+
 func TestResolveEnvOverridesYAML(t *testing.T) {
 	on := true
 	res := Resolve(config.TelegramConfig{
@@ -56,8 +73,64 @@ func TestResolveEnvOverridesYAML(t *testing.T) {
 			return "", false
 		}
 	})
-	if !res.Enabled || res.BotToken != "env-token" || res.ChatID != "-100999" {
+	if !res.Enabled || res.BotToken != "env-token" || res.ChatCount() != 1 || res.ChatIDs[0] != "-100999" {
 		t.Fatalf("got %+v", res)
+	}
+}
+
+func TestResolveMultiGroupAndDM(t *testing.T) {
+	on := true
+	res := Resolve(config.TelegramConfig{
+		Enabled:     &on,
+		BotToken:    "tok",
+		ChatID:      "-100111, -100222, ,-100111",
+		DMChatID:    "12345, 67890, -100222",
+		BotTokenEnv: "NO_TOKEN_ENV",
+		ChatIDEnv:   "NO_CHAT_ENV",
+		DMChatIDEnv: "NO_DM_ENV",
+	}, func(string) (string, bool) { return "", false })
+	if !res.Enabled {
+		t.Fatalf("want enabled: %+v", res)
+	}
+	if len(res.GroupChatIDs) != 2 || res.GroupChatIDs[0] != "-100111" || res.GroupChatIDs[1] != "-100222" {
+		t.Fatalf("groups=%v", res.GroupChatIDs)
+	}
+	if len(res.DMChatIDs) != 3 {
+		t.Fatalf("dms=%v", res.DMChatIDs)
+	}
+	// Merge dedupes -100222 appearing in both lists.
+	if res.ChatCount() != 4 {
+		t.Fatalf("merged=%v count=%d", res.ChatIDs, res.ChatCount())
+	}
+}
+
+func TestResolveDMOnlyViaUserIDAlias(t *testing.T) {
+	on := true
+	res := Resolve(config.TelegramConfig{
+		Enabled:     &on,
+		BotToken:    "tok",
+		DMChatIDEnv: "AITRADE_TELEGRAM_DM_CHAT_ID",
+	}, func(k string) (string, bool) {
+		if k == userIDEnvAlias {
+			return "55501, 55502", true
+		}
+		return "", false
+	})
+	if !res.Enabled || res.ChatCount() != 2 {
+		t.Fatalf("got %+v", res)
+	}
+	if len(res.GroupChatIDs) != 0 || len(res.DMChatIDs) != 2 {
+		t.Fatalf("groups=%v dms=%v", res.GroupChatIDs, res.DMChatIDs)
+	}
+}
+
+func TestParseChatIDs(t *testing.T) {
+	got := ParseChatIDs(" -1001, ,-1002,-1001 ")
+	if len(got) != 2 || got[0] != "-1001" || got[1] != "-1002" {
+		t.Fatalf("got=%v", got)
+	}
+	if ParseChatIDs("") != nil && len(ParseChatIDs("")) != 0 {
+		t.Fatal("empty should be empty")
 	}
 }
 
@@ -149,6 +222,71 @@ func TestBotSendsAsync(t *testing.T) {
 	bot.Close()
 	if hits.Load() < 1 {
 		t.Fatal("expected at least one telegram POST")
+	}
+}
+
+func TestBotFanOutMultiChatOneFailureContinues(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		chats []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var req sendMessageReq
+		_ = json.Unmarshal(body, &req)
+		mu.Lock()
+		chats = append(chats, req.ChatID)
+		mu.Unlock()
+		if req.ChatID == "bad" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"ok":false,"description":"chat not found"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
+	}))
+	defer srv.Close()
+
+	on := true
+	n := New(config.TelegramConfig{
+		Enabled:    &on,
+		BotToken:   "TESTTOKEN",
+		ChatID:     "-1001,bad",
+		DMChatID:   "42",
+		TimeoutSec: 2,
+	}, slog.Default())
+	bot := n.(*Bot)
+	bot.apiBase = srv.URL
+	bot.retries = 0
+
+	bot.Notify(TradeEvent{
+		Action: "close", Strategy: "ma", Symbol: "BTCUSDT", Side: exchange.SideSell,
+		Qty: "0.001", Price: "1", PnL: "1", Mode: "PAPER", Time: time.Now(),
+	})
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		nHits := len(chats)
+		mu.Unlock()
+		if nHits >= 3 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	bot.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(chats) != 3 {
+		t.Fatalf("want 3 sends, got %v", chats)
+	}
+	want := map[string]int{"-1001": 0, "bad": 0, "42": 0}
+	for _, c := range chats {
+		want[c]++
+	}
+	for id, n := range want {
+		if n != 1 {
+			t.Fatalf("chat %s hits=%d chats=%v", id, n, chats)
+		}
 	}
 }
 

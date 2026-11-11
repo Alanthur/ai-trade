@@ -519,21 +519,12 @@ func (a *App) strategyNames() string {
 // printTelegramBanner reports whether fill notifications will be sent (never logs the token).
 func (a *App) printTelegramBanner() {
 	if a.tg != nil && a.tg.Enabled() {
-		chat := strings.TrimSpace(a.cfg.Telegram.ChatID)
-		envName := strings.TrimSpace(a.cfg.Telegram.ChatIDEnv)
-		if envName == "" {
-			envName = "AITRADE_TELEGRAM_CHAT_ID"
-		}
-		if v, ok := os.LookupEnv(envName); ok && strings.TrimSpace(v) != "" {
-			chat = strings.TrimSpace(v)
-		}
-		if chat == "" {
-			chat = "(set)"
-		}
-		fmt.Printf("telegram=ON chat_id=%s (async fill notify; token not logged)\n", chat)
+		res := notify.Resolve(a.cfg.Telegram, nil)
+		fmt.Printf("telegram=ON chats=%d (groups=%d dms=%d; async fill notify; token/ids not logged)\n",
+			res.ChatCount(), len(res.GroupChatIDs), len(res.DMChatIDs))
 		return
 	}
-	fmt.Println("telegram=OFF (enabled=false or bot_token/chat_id empty — fills still trade; no TG push)")
+	fmt.Println("telegram=OFF (enabled=false or bot_token/destinations empty — fills still trade; no TG push)")
 }
 
 // printExecutionBanner logs a clear PAPER vs LIVE startup line (keys masked).

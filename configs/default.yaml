@@ -350,14 +350,17 @@ us_equity:
   poll_sec: 60
   api_key_env: FINNHUB_API_KEY
 
-# Optional Telegram Bot fill notifications (open/close) into a group/chat.
-# Push only when enabled=true AND bot_token + chat_id are non-empty (after env override).
-# Prefer env AITRADE_TELEGRAM_BOT_TOKEN / AITRADE_TELEGRAM_CHAT_ID — never commit real tokens.
+# Optional Telegram Bot fill notifications (open/close) to groups and/or personal DMs.
+# Push only when enabled=true AND bot_token non-empty AND ≥1 destination (after env override).
+# Prefer env over YAML — never commit real tokens/ids.
+# chat_id / dm_chat_id accept comma-separated lists (spaces trimmed; empty entries ignored).
 # enabled=false or empty secrets → no-op (daemon still trades; startup logs telegram=OFF).
 telegram:
   enabled: true
   bot_token: ""              # leave empty; prefer env
-  chat_id: ""                # group/supergroup id (often negative), or user chat id
+  chat_id: ""                # group/supergroup id(s), often negative; comma-separated OK
+  dm_chat_id: ""             # personal DM chat id(s) (user id); comma-separated OK
   bot_token_env: AITRADE_TELEGRAM_BOT_TOKEN
   chat_id_env: AITRADE_TELEGRAM_CHAT_ID
+  dm_chat_id_env: AITRADE_TELEGRAM_DM_CHAT_ID  # also accepts AITRADE_TELEGRAM_USER_ID alias
   timeout_sec: 5

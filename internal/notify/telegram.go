@@ -24,7 +24,8 @@ const (
 	defaultQueueSize   = 64
 	defaultHTTPTimeout = 5 * time.Second
 	defaultMaxRetries  = 1
-	defaultAPIBase = "https://api.telegram.org"
+	defaultAPIBase     = "https://api.telegram.org"
+	userIDEnvAlias     = "AITRADE_TELEGRAM_USER_ID"
 )
 
 // TradeEvent is one open/close (or reduce/increase) fill summary for Telegram.
@@ -87,15 +88,20 @@ func FromAck(strategy string, ack exchange.OrderAck, mode string, leverage int, 
 
 // Resolved holds the effective Telegram credentials after env override.
 type Resolved struct {
-	Enabled  bool
-	BotToken string
-	ChatID   string
-	Timeout  time.Duration
-	Reason   string // why disabled / how enabled (safe for logs; never includes token)
+	Enabled      bool
+	BotToken     string
+	ChatIDs      []string // merged + deduped destinations (groups + DMs)
+	GroupChatIDs []string // from chat_id only (before merge)
+	DMChatIDs    []string // from dm_chat_id only (before merge)
+	Timeout      time.Duration
+	Reason       string // why disabled / how enabled (safe for logs; never includes token)
 }
 
+// ChatCount returns the number of unique send destinations.
+func (r Resolved) ChatCount() int { return len(r.ChatIDs) }
+
 // Resolve merges YAML + env. Never invents tokens.
-// Push only when enabled=true AND both bot_token and chat_id are non-empty after env override.
+// Push only when enabled=true AND bot_token non-empty AND ≥1 destination after parsing groups+DMs.
 func Resolve(cfg config.TelegramConfig, lookup func(string) (string, bool)) Resolved {
 	if lookup == nil {
 		lookup = os.LookupEnv
@@ -108,40 +114,110 @@ func Resolve(cfg config.TelegramConfig, lookup func(string) (string, bool)) Reso
 	if chatEnv == "" {
 		chatEnv = "AITRADE_TELEGRAM_CHAT_ID"
 	}
+	dmEnv := strings.TrimSpace(cfg.DMChatIDEnv)
+	if dmEnv == "" {
+		dmEnv = "AITRADE_TELEGRAM_DM_CHAT_ID"
+	}
 
 	token := strings.TrimSpace(cfg.BotToken)
 	if v, ok := lookup(tokenEnv); ok && strings.TrimSpace(v) != "" {
 		token = strings.TrimSpace(v)
 	}
-	chat := strings.TrimSpace(cfg.ChatID)
+
+	groupRaw := strings.TrimSpace(cfg.ChatID)
 	if v, ok := lookup(chatEnv); ok && strings.TrimSpace(v) != "" {
-		chat = strings.TrimSpace(v)
+		groupRaw = strings.TrimSpace(v)
 	}
+	dmRaw := strings.TrimSpace(cfg.DMChatID)
+	if v, ok := lookup(dmEnv); ok && strings.TrimSpace(v) != "" {
+		dmRaw = strings.TrimSpace(v)
+	} else if v, ok := lookup(userIDEnvAlias); ok && strings.TrimSpace(v) != "" {
+		// Convenience alias when dm_chat_id_env is unset / empty.
+		dmRaw = strings.TrimSpace(v)
+	}
+
+	groups := ParseChatIDs(groupRaw)
+	dms := ParseChatIDs(dmRaw)
+	dests := MergeChatIDs(groups, dms)
 
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = defaultHTTPTimeout
 	}
 
-	if !cfg.TelegramEnabled() {
-		return Resolved{Timeout: timeout, Reason: "telegram.enabled=false"}
+	base := Resolved{
+		GroupChatIDs: groups,
+		DMChatIDs:    dms,
+		ChatIDs:      dests,
+		Timeout:      timeout,
 	}
-	if token == "" && chat == "" {
-		return Resolved{Timeout: timeout, Reason: "telegram disabled (bot_token and chat_id empty)"}
+
+	if !cfg.TelegramEnabled() {
+		base.Reason = "telegram.enabled=false"
+		return base
+	}
+	if token == "" && len(dests) == 0 {
+		base.Reason = "telegram disabled (bot_token and destinations empty)"
+		return base
 	}
 	if token == "" {
-		return Resolved{Timeout: timeout, Reason: "telegram disabled (bot_token empty)"}
+		base.Reason = "telegram disabled (bot_token empty)"
+		return base
 	}
-	if chat == "" {
-		return Resolved{Timeout: timeout, Reason: "telegram disabled (chat_id empty)"}
+	if len(dests) == 0 {
+		base.Reason = "telegram disabled (no valid chat_id/dm_chat_id)"
+		return base
 	}
-	return Resolved{
-		Enabled:  true,
-		BotToken: token,
-		ChatID:   chat,
-		Timeout:  timeout,
-		Reason:   "telegram enabled (credentials from env/YAML; token not logged)",
+	base.Enabled = true
+	base.BotToken = token
+	base.Reason = "telegram enabled (credentials from env/YAML; token not logged)"
+	return base
+}
+
+// ParseChatIDs splits a comma-separated chat id list, trims spaces, drops empties, dedupes (order preserved).
+func ParseChatIDs(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
 	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
+	for _, p := range parts {
+		id := strings.TrimSpace(p)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
+// MergeChatIDs concatenates id lists and dedupes (first occurrence wins).
+func MergeChatIDs(lists ...[]string) []string {
+	var n int
+	for _, l := range lists {
+		n += len(l)
+	}
+	out := make([]string, 0, n)
+	seen := make(map[string]struct{}, n)
+	for _, l := range lists {
+		for _, id := range l {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			out = append(out, id)
+		}
+	}
+	return out
 }
 
 // Notifier is a no-op or async Telegram sender.
@@ -154,14 +230,14 @@ type Notifier interface {
 // Nop is a silent no-op notifier (daemon keeps running).
 type Nop struct{}
 
-func (Nop) Enabled() bool      { return false }
-func (Nop) Notify(TradeEvent)  {}
-func (Nop) Close()             {}
+func (Nop) Enabled() bool     { return false }
+func (Nop) Notify(TradeEvent) {}
+func (Nop) Close()            {}
 
 // Bot posts HTML trade summaries via Bot API sendMessage (non-blocking queue).
 type Bot struct {
 	token   string
-	chatID  string
+	chatIDs []string
 	apiBase string // default https://api.telegram.org (overridable in tests)
 	client  *http.Client
 	log     *slog.Logger
@@ -185,7 +261,7 @@ func New(cfg config.TelegramConfig, log *slog.Logger) Notifier {
 	}
 	b := &Bot{
 		token:   res.BotToken,
-		chatID:  res.ChatID,
+		chatIDs: append([]string(nil), res.ChatIDs...),
 		apiBase: defaultAPIBase,
 		client:  &http.Client{Timeout: res.Timeout},
 		log:     log,
@@ -196,7 +272,9 @@ func New(cfg config.TelegramConfig, log *slog.Logger) Notifier {
 	b.wg.Add(1)
 	go b.loop()
 	log.Info("telegram notify enabled",
-		"chat_id", res.ChatID,
+		"chats", len(res.ChatIDs),
+		"groups", len(res.GroupChatIDs),
+		"dms", len(res.DMChatIDs),
 		"timeout", res.Timeout.String(),
 		"queue", defaultQueueSize,
 	)
@@ -252,13 +330,20 @@ func (b *Bot) loop() {
 }
 
 func (b *Bot) sendWithRetry(ev TradeEvent) {
+	text := FormatHTML(ev)
+	for _, chatID := range b.chatIDs {
+		b.sendOneWithRetry(ev, chatID, text)
+	}
+}
+
+func (b *Bot) sendOneWithRetry(ev TradeEvent, chatID, text string) {
 	var lastErr error
 	attempts := 1 + b.retries
 	if attempts < 1 {
 		attempts = 1
 	}
 	for i := 0; i < attempts; i++ {
-		if err := b.send(ev); err != nil {
+		if err := b.send(chatID, text); err != nil {
 			lastErr = err
 			if i+1 < attempts {
 				time.Sleep(time.Duration(200*(i+1)) * time.Millisecond)
@@ -270,6 +355,7 @@ func (b *Bot) sendWithRetry(ev TradeEvent) {
 	}
 	b.log.Warn("telegram send failed",
 		"err", lastErr,
+		"chat_id", chatID,
 		"strategy", ev.Strategy,
 		"action", ev.Action,
 		"symbol", ev.Symbol,
@@ -283,10 +369,10 @@ type sendMessageReq struct {
 	DisableWebPagePreview bool   `json:"disable_web_page_preview"`
 }
 
-func (b *Bot) send(ev TradeEvent) error {
+func (b *Bot) send(chatID, text string) error {
 	body, err := json.Marshal(sendMessageReq{
-		ChatID:                b.chatID,
-		Text:                  FormatHTML(ev),
+		ChatID:                chatID,
+		Text:                  text,
 		ParseMode:             "HTML",
 		DisableWebPagePreview: true,
 	})
@@ -312,7 +398,9 @@ func (b *Bot) send(ev TradeEvent) error {
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("telegram HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		// Strip any accidental token echo from Telegram error bodies before logging upstream.
+		msg := strings.ReplaceAll(strings.TrimSpace(string(raw)), b.token, "***")
+		return fmt.Errorf("telegram HTTP %d: %s", resp.StatusCode, msg)
 	}
 	var api struct {
 		OK          bool   `json:"ok"`
@@ -326,6 +414,7 @@ func (b *Bot) send(ev TradeEvent) error {
 		if desc == "" {
 			desc = strings.TrimSpace(string(raw))
 		}
+		desc = strings.ReplaceAll(desc, b.token, "***")
 		return fmt.Errorf("telegram api: %s", desc)
 	}
 	return nil

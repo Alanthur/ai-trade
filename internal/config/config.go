@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.23.0-short-term-reversal"
+const Version = "0.24.0-telegram-multi-chat"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -36,24 +36,29 @@ type Root struct {
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
 	Regime RegimeGatingConfig `yaml:"regime"`
-	// Telegram optional async trade fill notifications (open/close) to a bot chat/group.
+	// Telegram optional async trade fill notifications (open/close) to groups and/or DMs.
 	Telegram TelegramConfig `yaml:"telegram"`
 }
 
 // TelegramConfig posts concise fill summaries via Bot API when enabled + credentials set.
-// Prefer env AITRADE_TELEGRAM_BOT_TOKEN / AITRADE_TELEGRAM_CHAT_ID over YAML (never commit real tokens).
-// enabled=false OR empty token/chat_id → no-op (daemon still runs).
+// Prefer env over YAML (never commit real tokens).
+// enabled=false OR empty token OR no destinations → no-op (daemon still runs).
+// chat_id / dm_chat_id accept comma-separated values (spaces trimmed); empty entries ignored.
 type TelegramConfig struct {
-	// Enabled master latch (default false). Must be true AND non-empty token+chat to push.
+	// Enabled master latch (default false). Must be true AND non-empty token + ≥1 destination to push.
 	Enabled *bool `yaml:"enabled"`
 	// BotToken from @BotFather (prefer env).
 	BotToken string `yaml:"bot_token"`
-	// ChatID is the group/supergroup/user chat id (often negative for groups).
+	// ChatID is group/supergroup chat id(s), often negative; comma-separated for multiple groups.
 	ChatID string `yaml:"chat_id"`
+	// DMChatID is personal DM chat id(s) (user id as chat_id); comma-separated for multiple people.
+	DMChatID string `yaml:"dm_chat_id"`
 	// BotTokenEnv default AITRADE_TELEGRAM_BOT_TOKEN.
 	BotTokenEnv string `yaml:"bot_token_env"`
 	// ChatIDEnv default AITRADE_TELEGRAM_CHAT_ID.
 	ChatIDEnv string `yaml:"chat_id_env"`
+	// DMChatIDEnv default AITRADE_TELEGRAM_DM_CHAT_ID (also accepts AITRADE_TELEGRAM_USER_ID as alias).
+	DMChatIDEnv string `yaml:"dm_chat_id_env"`
 	// TimeoutSec HTTP timeout for sendMessage (default 5).
 	TimeoutSec int `yaml:"timeout_sec"`
 }
@@ -783,8 +788,10 @@ func defaultTelegram() TelegramConfig {
 		Enabled:     &off,
 		BotToken:    "",
 		ChatID:      "",
+		DMChatID:    "",
 		BotTokenEnv: "AITRADE_TELEGRAM_BOT_TOKEN",
 		ChatIDEnv:   "AITRADE_TELEGRAM_CHAT_ID",
+		DMChatIDEnv: "AITRADE_TELEGRAM_DM_CHAT_ID",
 		TimeoutSec:  5,
 	}
 }
@@ -1074,11 +1081,17 @@ func mergeTelegram(base, overlay TelegramConfig) TelegramConfig {
 	if overlay.ChatID != "" {
 		out.ChatID = overlay.ChatID
 	}
+	if overlay.DMChatID != "" {
+		out.DMChatID = overlay.DMChatID
+	}
 	if overlay.BotTokenEnv != "" {
 		out.BotTokenEnv = overlay.BotTokenEnv
 	}
 	if overlay.ChatIDEnv != "" {
 		out.ChatIDEnv = overlay.ChatIDEnv
+	}
+	if overlay.DMChatIDEnv != "" {
+		out.DMChatIDEnv = overlay.DMChatIDEnv
 	}
 	if overlay.TimeoutSec != 0 {
 		out.TimeoutSec = overlay.TimeoutSec
@@ -1425,6 +1438,9 @@ func applyTelegramDefaults(t *TelegramConfig) {
 	}
 	if t.ChatIDEnv == "" {
 		t.ChatIDEnv = def.ChatIDEnv
+	}
+	if t.DMChatIDEnv == "" {
+		t.DMChatIDEnv = def.DMChatIDEnv
 	}
 	if t.TimeoutSec <= 0 {
 		t.TimeoutSec = def.TimeoutSec

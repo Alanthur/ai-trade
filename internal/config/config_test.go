@@ -508,6 +508,9 @@ func TestDefaultTelegramDisabled(t *testing.T) {
 	if cfg.Telegram.ChatIDEnv != "AITRADE_TELEGRAM_CHAT_ID" {
 		t.Fatalf("chat env=%s", cfg.Telegram.ChatIDEnv)
 	}
+	if cfg.Telegram.DMChatIDEnv != "AITRADE_TELEGRAM_DM_CHAT_ID" {
+		t.Fatalf("dm env=%s", cfg.Telegram.DMChatIDEnv)
+	}
 }
 
 func TestLoadTelegramFromYAML(t *testing.T) {
@@ -517,7 +520,8 @@ func TestLoadTelegramFromYAML(t *testing.T) {
 telegram:
   enabled: true
   bot_token: ""
-  chat_id: "-100123"
+  chat_id: "-100123,-100456"
+  dm_chat_id: "12345"
   timeout_sec: 8
 `
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
@@ -530,8 +534,11 @@ telegram:
 	if !cfg.Telegram.TelegramEnabled() {
 		t.Fatal("want telegram.enabled true")
 	}
-	if cfg.Telegram.ChatID != "-100123" {
+	if cfg.Telegram.ChatID != "-100123,-100456" {
 		t.Fatalf("chat_id=%s", cfg.Telegram.ChatID)
+	}
+	if cfg.Telegram.DMChatID != "12345" {
+		t.Fatalf("dm_chat_id=%s", cfg.Telegram.DMChatID)
 	}
 	if cfg.Telegram.TimeoutSec != 8 {
 		t.Fatalf("timeout=%d", cfg.Telegram.TimeoutSec)
