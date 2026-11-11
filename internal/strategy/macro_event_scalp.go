@@ -19,13 +19,14 @@ import (
 // MacroEventScalpConfig parameterizes US macro-event volatility scalps on BTC/ETH paper.
 //
 // Signal stack (honest limitations — no profit guarantee):
-//  1. Schedule: embedded macrocal (CPI/NFP/FOMC/PPI/PCE) ± optional JSON overlay
-//  2. Direction: steering news+Polymarket bias, refined by macro headline lexicon
-//     (hotter CPI / strong NFP / hawkish FOMC → short; cooler/soft/dovish → long).
-//     This is NOT official consensus-vs-print surprise — crypto may diverge from SPX.
-//  3. Optional SPY/QQQ impulse confirm when lead feed is live.
+//  1. Schedule: embedded macrocal (CPI/NFP/FOMC/PPI/PCE/FED_SPEECH) ± optional JSON overlay
+//  2. Live Fed Chair path: news headlines mentioning Powell/Fed Chair + hawkish/dovish
+//     lexicon synthesize a same-hour FED_SPEECH window (no calendar row required).
+//  3. Direction: steering news+Polymarket bias, refined by macro / speech lexicon
+//     (hawkish → short; dovish → long). NOT official consensus surprise.
+//  4. Optional SPY/QQQ impulse confirm when lead feed is live.
 //
-// Discipline: short post-release window only; one open + one exit per event id;
+// Discipline: short post-release / speech window only; one open + one exit per event id;
 // time-stop ForceClose; independent book; enabled:false → never constructed (complete no-op).
 // Does NOT gate other strategies.
 type MacroEventScalpConfig struct {
@@ -49,6 +50,12 @@ type MacroEventScalpConfig struct {
 	CalendarPath string
 	// OneSymbolPerEvent: nil/true = open at most one symbol per event (default on).
 	OneSymbolPerEvent *bool
+	// EnableFedSpeech: nil/true = calendar + live news hawk/dove speech path (default on).
+	EnableFedSpeech *bool
+	// SpeechWindowSec: live FED_SPEECH open window from ET hour bucket (default 1200 = 20m).
+	SpeechWindowSec int
+	// RequireSpeechTone: nil/true = live speech needs clear hawk/dove tag (default on).
+	RequireSpeechTone *bool
 	CooldownSec     int
 	LossCooldownSec int
 }
@@ -66,6 +73,20 @@ func (c MacroEventScalpConfig) oneSymbol() bool {
 		return true
 	}
 	return *c.OneSymbolPerEvent
+}
+
+func (c MacroEventScalpConfig) fedSpeechOn() bool {
+	if c.EnableFedSpeech == nil {
+		return true
+	}
+	return *c.EnableFedSpeech
+}
+
+func (c MacroEventScalpConfig) requireSpeechTone() bool {
+	if c.RequireSpeechTone == nil {
+		return true
+	}
+	return *c.RequireSpeechTone
 }
 
 // MacroEventScalp scalps BTC/ETH paper around US macro releases.
@@ -130,6 +151,9 @@ func NewMacroEventScalp(cfg MacroEventScalpConfig) *MacroEventScalp {
 	}
 	if cfg.CalendarPath == "" {
 		cfg.CalendarPath = "data/macro/calendar.json"
+	}
+	if cfg.SpeechWindowSec <= 0 {
+		cfg.SpeechWindowSec = 1200
 	}
 	if cfg.CooldownSec == 0 {
 		cfg.CooldownSec = 120
@@ -212,18 +236,12 @@ func (s *MacroEventScalp) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sig
 		return []Signal{sig}, nil
 	}
 
-	if len(s.events) == 0 {
-		s.logNoFeedLocked(now, "calendar empty — strategy no-op")
+	if !s.hasDec {
+		s.logNoFeedLocked(now, "steering decision missing — waiting for news/Polymarket refresh")
 		return nil, nil
 	}
 
-	post := time.Duration(s.cfg.PostWindowSec) * time.Second
-	pre := time.Duration(s.cfg.PrePadSec) * time.Second
-	win, ok := macrocal.ActiveAt(s.events, now.In(nyLocOrEST()), post, pre)
-	if !ok {
-		// Also try with UTC-normalized event times vs now in NY.
-		win, ok = macrocal.ActiveAt(s.events, now, post, pre)
-	}
+	win, speechTone, speechHit, ok := s.activeWindowLocked(now)
 	if !ok {
 		s.logIdleLocked(now)
 		return nil, nil
@@ -249,12 +267,7 @@ func (s *MacroEventScalp) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sig
 		}
 	}
 
-	if !s.hasDec {
-		s.logNoFeedLocked(now, "steering decision missing — waiting for news/Polymarket refresh")
-		return nil, nil
-	}
-
-	dir, reason, skip := s.resolveDirectionLocked(win.Event)
+	dir, reason, skip := s.resolveDirectionLocked(win.Event, speechTone, speechHit)
 	if skip != "" {
 		s.logSkipLocked(now, win.Event, skip)
 		return nil, nil
@@ -341,10 +354,64 @@ func (s *MacroEventScalp) maybeTimeStopLocked(symbol exchange.Symbol, now time.T
 	}, true
 }
 
-func (s *MacroEventScalp) resolveDirectionLocked(ev macrocal.Event) (dir int, reason string, skip string) {
+// activeWindowLocked prefers scheduled calendar windows; else live Fed Chair speech.
+func (s *MacroEventScalp) activeWindowLocked(now time.Time) (macrocal.ActiveWindow, int, string, bool) {
+	post := time.Duration(s.cfg.PostWindowSec) * time.Second
+	pre := time.Duration(s.cfg.PrePadSec) * time.Second
+	if len(s.events) > 0 {
+		if win, ok := macrocal.ActiveAt(s.events, now.In(nyLocOrEST()), post, pre); ok {
+			tone, hit := 0, ""
+			if win.Event.Kind == macrocal.KindFedSpeech || win.Event.Kind == macrocal.KindFOMC {
+				tone, hit, _ = detectFedChairSpeech(s.dec.TopNews)
+				if tone == 0 {
+					// Fall back to generic hawk/dove on FOMC/speech calendar rows.
+					tone, hit = macroHeadlineBias(s.dec.TopNews, win.Event.Kind)
+				}
+			}
+			return win, tone, hit, true
+		}
+		if win, ok := macrocal.ActiveAt(s.events, now, post, pre); ok {
+			tone, hit := 0, ""
+			if win.Event.Kind == macrocal.KindFedSpeech || win.Event.Kind == macrocal.KindFOMC {
+				tone, hit, _ = detectFedChairSpeech(s.dec.TopNews)
+				if tone == 0 {
+					tone, hit = macroHeadlineBias(s.dec.TopNews, win.Event.Kind)
+				}
+			}
+			return win, tone, hit, true
+		}
+	}
+	if !s.cfg.fedSpeechOn() {
+		return macrocal.ActiveWindow{}, 0, "", false
+	}
+	win, tone, hit, ok := synthesizeFedSpeechWindow(now, s.cfg.SpeechWindowSec, s.dec.TopNews)
+	if !ok {
+		return macrocal.ActiveWindow{}, 0, "", false
+	}
+	if s.cfg.requireSpeechTone() && tone == 0 {
+		s.logSkipLocked(now, win.Event, "fed speech mentioned but hawk/dove tone unclear")
+		return macrocal.ActiveWindow{}, 0, "", false
+	}
+	return win, tone, hit, true
+}
+
+func (s *MacroEventScalp) resolveDirectionLocked(ev macrocal.Event, speechTone int, speechHit string) (dir int, reason string, skip string) {
 	dec := s.dec
 	if s.cfg.requireAligned() && !dec.Aligned {
 		return 0, "", "require_aligned but news/poly not aligned"
+	}
+
+	// 0) Fed Chair / FOMC speech hawk-dove takes priority when classified.
+	if speechTone != 0 && (ev.Kind == macrocal.KindFedSpeech || ev.Kind == macrocal.KindFOMC || speechHit != "") {
+		label := "hawkish→short"
+		if speechTone > 0 {
+			label = "dovish→long"
+		}
+		reason = fmt.Sprintf("fed_speech_tone=%s hit=%s", label, speechHit)
+		return speechTone, reason, ""
+	}
+	if ev.Kind == macrocal.KindFedSpeech && s.cfg.requireSpeechTone() && speechTone == 0 {
+		return 0, "", "FED_SPEECH requires clear hawk/dove tone"
 	}
 
 	// 1) Macro headline lexicon from TopNews (steering already truncated).
@@ -501,11 +568,13 @@ func macroHeadlineBias(headlines []string, kind macrocal.Kind) (dir int, hit str
 		"hotter", "higher than expected", "above expectations", "beat expectations",
 		"strong jobs", "jobs beat", "hawkish", "rate hike", "hikes rates",
 		"sticky inflation", "inflation surge", "cpi rises", "cpi jump", "cpi soar",
+		"higher for longer", "restrictive", "not ready to cut",
 	}
 	dove := []string{
 		"cooler", "lower than expected", "below expectations", "miss expectations",
 		"misses expectations", "weak jobs", "jobs miss", "soft payroll", "dovish",
 		"rate cut", "cuts rates", "inflation cools", "cpi cools", "cpi soft", "cpi fall",
+		"soft landing", "progress on inflation",
 	}
 	score := 0
 	hitParts := make([]string, 0, 2)
@@ -538,12 +607,14 @@ func macroKindKeywords(kind macrocal.Kind) []string {
 		return []string{"nonfarm", "non-farm", "nfp", "payroll", "jobs report", "employment"}
 	case macrocal.KindFOMC:
 		return []string{"fomc", "fed rate", "federal reserve", "rate decision", "interest rate"}
+	case macrocal.KindFedSpeech:
+		return []string{"powell", "fed chair", "federal reserve chair", "fed chief", "remarks", "testimony"}
 	case macrocal.KindPPI:
 		return []string{"ppi", "producer price"}
 	case macrocal.KindPCE:
 		return []string{"pce", "core pce", "personal consumption"}
 	default:
-		return []string{"cpi", "nfp", "fomc", "inflation", "payroll"}
+		return []string{"cpi", "nfp", "fomc", "powell", "inflation", "payroll"}
 	}
 }
 

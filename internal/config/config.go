@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.26.0-macro-event-scalp"
+const Version = "0.26.1-macro-fed-speech"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -587,7 +587,7 @@ type StrategyConfig struct {
 	SundayExitMinET      int     `yaml:"sunday_exit_min_et"`
 	MaxOpensPerDay       int     `yaml:"max_opens_per_day"`
 
-	// Macro event scalp (US CPI/NFP/FOMC windows → BTC/ETH paper)
+	// Macro event scalp (US CPI/NFP/FOMC/Fed Chair speech windows → BTC/ETH paper)
 	PostWindowSec      int     `yaml:"post_window_sec"`
 	PrePadSec          int     `yaml:"pre_pad_sec"`
 	MaxHoldSec         int     `yaml:"max_hold_sec"`
@@ -597,6 +597,9 @@ type StrategyConfig struct {
 	RequireAligned     *bool   `yaml:"require_aligned"`
 	CalendarPath       string  `yaml:"calendar_path"`
 	OneSymbolPerEvent  *bool   `yaml:"one_symbol_per_event"`
+	EnableFedSpeech    *bool   `yaml:"enable_fed_speech"`
+	SpeechWindowSec    int     `yaml:"speech_window_sec"`
+	RequireSpeechTone  *bool   `yaml:"require_speech_tone"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -818,13 +821,14 @@ func Default() Root {
 				CooldownSec: 300, LossCooldownSec: 600,
 			},
 			{
-				// US macro event scalp (CPI/NFP/FOMC) — own book; enabled:false → complete no-op.
+				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) — own book; enabled:false → complete no-op.
 				Name: "macro_event_scalp", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
 				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
 				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
 				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),
 				CalendarPath: "data/macro/calendar.json",
 				OneSymbolPerEvent: boolPtr(true),
+				EnableFedSpeech: boolPtr(true), SpeechWindowSec: 1200, RequireSpeechTone: boolPtr(true),
 				CooldownSec: 120, LossCooldownSec: 300,
 			},
 		},

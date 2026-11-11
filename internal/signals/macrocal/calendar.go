@@ -19,12 +19,13 @@ import (
 type Kind string
 
 const (
-	KindCPI  Kind = "CPI"
-	KindNFP  Kind = "NFP"
-	KindFOMC Kind = "FOMC"
-	KindPPI  Kind = "PPI"
-	KindPCE  Kind = "PCE"
-	KindOther Kind = "OTHER"
+	KindCPI       Kind = "CPI"
+	KindNFP       Kind = "NFP"
+	KindFOMC      Kind = "FOMC"
+	KindPPI       Kind = "PPI"
+	KindPCE       Kind = "PCE"
+	KindFedSpeech Kind = "FED_SPEECH" // Fed Chair / Powell remarks, testimony, Q&A
+	KindOther     Kind = "OTHER"
 )
 
 // Event is one scheduled US macro release in America/New_York wall time.
@@ -182,6 +183,10 @@ func embeddedFixed(loc *time.Location) []Event {
 		// --- 2027 FOMC (tentative) ---
 		{KindFOMC, "FOMC Jan 2027", "2027-01-27T14:00"},
 		{KindFOMC, "FOMC Mar 2027", "2027-03-17T14:00"},
+		// --- Fed Chair speeches / testimony (sample; overlay JSON for ad-hoc) ---
+		// Live path also synthesizes FED_SPEECH windows from news hawk/dove tags.
+		{KindFedSpeech, "Powell speech sample Nov 2026", "2026-11-12T10:00"},
+		{KindFedSpeech, "Powell speech sample Dec 2026", "2026-12-01T12:30"},
 	}
 	out := make([]Event, 0, len(rows))
 	for _, r := range rows {

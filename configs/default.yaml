@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.26.0 macro-event-scalp (2026-11-11): US CPI/NFP/FOMC post-release scalp; own book.
-# Prior: 0.25.3 overnight-fade; 0.23.0 short-term-reversal; 0.22.0 telegram-notify.
+# v0.26.1 macro-fed-speech (2026-11-11): Fed Chair hawk/dove live scalp inside macro_event_scalp.
+# Prior: 0.26.0 macro-event-scalp; 0.25.3 overnight-fade; 0.23.0 short-term-reversal.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -333,10 +333,10 @@ strategies:
     max_opens_per_day: 1
     cooldown_sec: 300
     loss_cooldown_sec: 600
-  # US macro event scalp: CPI / NFP / FOMC (+ PPI/PCE) post-release window → BTC/ETH paper.
+  # US macro event scalp: CPI / NFP / FOMC / Fed Chair speech (+ PPI/PCE) → BTC/ETH paper.
   # Own 500U book. enabled:false → complete no-op (never constructed). NOT a global filter.
-  # Signal: embedded macrocal schedule + news/Polymarket steering + optional SPY/QQQ impulse.
-  # Honest limit: headline/Polymarket proxy ≠ official consensus surprise; no profit guarantee.
+  # Signal: macrocal + news/Polymarket; live Powell/Fed Chair hawkish→short dovish→long.
+  # Honest limit: headline lexicon ≠ transcript NLP / official surprise; no profit guarantee.
   - name: macro_event_scalp
     enabled: true
     qty: "0.001"
@@ -354,6 +354,9 @@ strategies:
     require_aligned: false
     calendar_path: data/macro/calendar.json
     one_symbol_per_event: true
+    enable_fed_speech: true
+    speech_window_sec: 1200
+    require_speech_tone: true
     cooldown_sec: 120
     loss_cooldown_sec: 300
 

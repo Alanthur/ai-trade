@@ -216,6 +216,9 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			RequireAligned:     cfg.RequireAligned,
 			CalendarPath:       cfg.CalendarPath,
 			OneSymbolPerEvent:  cfg.OneSymbolPerEvent,
+			EnableFedSpeech:    cfg.EnableFedSpeech,
+			SpeechWindowSec:    cfg.SpeechWindowSec,
+			RequireSpeechTone:  cfg.RequireSpeechTone,
 			CooldownSec:        cfg.CooldownSec,
 			LossCooldownSec:    cfg.LossCooldownSec,
 		}), nil
