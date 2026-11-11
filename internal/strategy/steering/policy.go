@@ -77,6 +77,7 @@ func DefaultConfig() Config {
 			"us_session_track":     1.05, // US RTH lead; self-gated outside session
 			"short_term_reversal":  1.0,  // US-open fade; time-gated, own book
 			"overnight_fade":       1.0,  // prior-day large-move fade; own book
+			"macro_event_scalp":    1.0,  // US macro window scalp; self-gated, own book
 			"manual":               1.0,
 		},
 	}
@@ -259,6 +260,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"us_session_track":    true,
 		"short_term_reversal": true,
 		"overnight_fade":      true,
+		"macro_event_scalp":   true,
 		"manual":              true,
 	}
 	weights := map[string]float64{
@@ -276,6 +278,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"us_session_track":     1.0,
 		"short_term_reversal":  1.0,
 		"overnight_fade":       1.0,
+		"macro_event_scalp":    1.0,
 		"manual":               1.0,
 	}
 	switch bias {
@@ -291,6 +294,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["us_session_track"] = 1.15
 		weights["short_term_reversal"] = 0.85
 		weights["overnight_fade"] = 0.8
+		weights["macro_event_scalp"] = 1.05 // event windows lean directional
 		weights["mean_reversion"] = 0.35
 		weights["rsi_reversion"] = 0.4
 		weights["bollinger_bounce"] = 0.4
@@ -309,6 +313,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["bollinger_bounce"] = 1.0
 		weights["short_term_reversal"] = 1.1 // open fade fits chop/exhaustion days
 		weights["overnight_fade"] = 1.15     // next-day fade fits mean-reversion days
+		weights["macro_event_scalp"] = 0.95  // still allow; self-gated by calendar
 		weights["tick_momentum"] = 0.65
 		weights["range_breakout"] = 0.75
 		weights["donchian_breakout"] = 0.7

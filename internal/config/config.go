@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.25.3-overnight-fade-ndx-large"
+const Version = "0.26.0-macro-event-scalp"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -505,7 +505,7 @@ func (s SignalsConfig) SignalsEnabled() bool {
 type StrategyConfig struct {
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
 	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend |
-	// us_session_track | short_term_reversal | overnight_fade | manual
+	// us_session_track | short_term_reversal | overnight_fade | macro_event_scalp | manual
 	Name string `yaml:"name"`
 	// Enabled: nil/true = run; false = keep YAML entry but skip book (preferred over delete).
 	Enabled *bool `yaml:"enabled"`
@@ -586,6 +586,17 @@ type StrategyConfig struct {
 	SundayExitHourET     int     `yaml:"sunday_exit_hour_et"`
 	SundayExitMinET      int     `yaml:"sunday_exit_min_et"`
 	MaxOpensPerDay       int     `yaml:"max_opens_per_day"`
+
+	// Macro event scalp (US CPI/NFP/FOMC windows → BTC/ETH paper)
+	PostWindowSec      int     `yaml:"post_window_sec"`
+	PrePadSec          int     `yaml:"pre_pad_sec"`
+	MaxHoldSec         int     `yaml:"max_hold_sec"`
+	MinNewsAbsScore    float64 `yaml:"min_news_abs_score"`
+	LeadConfirmBPS     float64 `yaml:"lead_confirm_bps"`
+	RequireLeadConfirm *bool   `yaml:"require_lead_confirm"`
+	RequireAligned     *bool   `yaml:"require_aligned"`
+	CalendarPath       string  `yaml:"calendar_path"`
+	OneSymbolPerEvent  *bool   `yaml:"one_symbol_per_event"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -806,6 +817,16 @@ func Default() Root {
 				MaxOpensPerDay: 1,
 				CooldownSec: 300, LossCooldownSec: 600,
 			},
+			{
+				// US macro event scalp (CPI/NFP/FOMC) — own book; enabled:false → complete no-op.
+				Name: "macro_event_scalp", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
+				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
+				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),
+				CalendarPath: "data/macro/calendar.json",
+				OneSymbolPerEvent: boolPtr(true),
+				CooldownSec: 120, LossCooldownSec: 300,
+			},
 		},
 		Signals:  defaultSignals(),
 		Charts:   defaultCharts(),
@@ -834,9 +855,9 @@ func defaultRegime() RegimeGatingConfig {
 	trendPack := []string{
 		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
 		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
-		"short_term_reversal", "overnight_fade",
+		"short_term_reversal", "overnight_fade", "macro_event_scalp",
 	}
-	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce", "short_term_reversal", "overnight_fade"}
+	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce", "short_term_reversal", "overnight_fade", "macro_event_scalp"}
 	return RegimeGatingConfig{
 		Enabled:          &on,
 		RefreshSec:       60,

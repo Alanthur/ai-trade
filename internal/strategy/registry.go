@@ -25,6 +25,7 @@ var KnownNames = []string{
 	"us_session_track",
 	"short_term_reversal",
 	"overnight_fade",
+	"macro_event_scalp",
 	"manual",
 }
 
@@ -201,6 +202,22 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			MaxOpensPerDay:      cfg.MaxOpensPerDay,
 			CooldownSec:         cfg.CooldownSec,
 			LossCooldownSec:     cfg.LossCooldownSec,
+		}), nil
+	case "macro_event_scalp", "us_macro_event", "macro_scalp", "macro_event":
+		return NewMacroEventScalp(MacroEventScalpConfig{
+			Qty:                cfg.Qty,
+			Leverage:           cfg.Leverage,
+			PostWindowSec:      cfg.PostWindowSec,
+			PrePadSec:          cfg.PrePadSec,
+			MaxHoldSec:         cfg.MaxHoldSec,
+			MinNewsAbsScore:    cfg.MinNewsAbsScore,
+			LeadConfirmBPS:     cfg.LeadConfirmBPS,
+			RequireLeadConfirm: cfg.RequireLeadConfirm,
+			RequireAligned:     cfg.RequireAligned,
+			CalendarPath:       cfg.CalendarPath,
+			OneSymbolPerEvent:  cfg.OneSymbolPerEvent,
+			CooldownSec:        cfg.CooldownSec,
+			LossCooldownSec:    cfg.LossCooldownSec,
 		}), nil
 	case "manual":
 		return Manual{}, nil

@@ -502,8 +502,11 @@ func (a *App) initSignals() {
 func (a *App) onSteeringDecision(d steering.Decision) {
 	a.applySteeringBiasToRegime(d)
 	for _, b := range a.books {
-		if pn, ok := b.strat.(*strategy.PolyNews); ok {
-			pn.SetDecision(d)
+		switch s := b.strat.(type) {
+		case *strategy.PolyNews:
+			s.SetDecision(d)
+		case *strategy.MacroEventScalp:
+			s.SetDecision(d)
 		}
 	}
 }
