@@ -1,15 +1,31 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.26.1 macro-fed-speech (2026-11-11): Fed Chair hawk/dove live scalp inside macro_event_scalp.
-# Prior: 0.26.0 macro-event-scalp; 0.25.3 overnight-fade; 0.23.0 short-term-reversal.
+# v0.27.0 binance-us-index (2026-11-11): US strategies trade Binance TradFi index perps
+# (SPYUSDT/QQQUSDT/IWMUSDT). Dow/DIA equity TradFi not listed — IWM is closest third.
+# Prior: 0.26.1 macro-fed-speech; 0.26.0 macro-event-scalp; 0.25.3 overnight-fade.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
   id: binance_usdm_mainnet_public
 
+# Market-data subscribe list (union of strategy tradeables; crypto first → regime primary=BTC).
 symbols:
   - BTCUSDT
   - ETHUSDT
+  - SPYUSDT
+  - QQQUSDT
+  - IWMUSDT
+
+# Named sets referenced by strategies.symbol_set (explicit strategies.symbols wins).
+symbol_sets:
+  crypto:
+    - BTCUSDT
+    - ETHUSDT
+  us_index:
+    # Binance USDT-M TRADIFI_PERPETUAL EQUITY (fapi exchangeInfo, verified 2026-11-11).
+    - SPYUSDT   # S&P 500 via SPY ETF
+    - QQQUSDT   # Nasdaq-100 via QQQ ETF
+    - IWMUSDT   # Russell 2000 (Dow/DIA equity TradFi absent; DIAUSDT futures = crypto Dia)
 
 # Execution venue: paper (default) vs Binance USDT-M live.
 # Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret.
@@ -154,12 +170,14 @@ regime:
 #   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
 strategies:
   - name: ma_crossover
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -174,6 +192,7 @@ strategies:
     cooldown_sec: 150
     loss_cooldown_sec: 300
   - name: mean_reversion
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -186,6 +205,7 @@ strategies:
   # 11/11: re-enabled (was off since 11/02 decorrelate vs donchian). Normal direction.
   - name: range_breakout
     enabled: true
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -196,6 +216,7 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 300
   - name: poly_news
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -203,6 +224,7 @@ strategies:
   # Winner / ranging-gated — keep normal direction (no invert).
   - name: rsi_reversion
     enabled: true
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -214,6 +236,7 @@ strategies:
     cooldown_sec: 300
     loss_cooldown_sec: 600
   - name: ema_cross
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -225,6 +248,7 @@ strategies:
     cooldown_sec: 120
     loss_cooldown_sec: 180
   - name: macd_cross
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -237,6 +261,7 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 300
   - name: donchian_breakout
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -248,6 +273,7 @@ strategies:
     loss_cooldown_sec: 300
   - name: bollinger_bounce
     enabled: true
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -258,6 +284,7 @@ strategies:
     loss_cooldown_sec: 240
   - name: supertrend
     enabled: true
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -269,6 +296,7 @@ strategies:
   # Idle outside RTH. Own 500U book. 11/10 winner (+19.37) — keep normal (no invert).
   # Keep enabled; one_symbol_open + tighter notional/day-loss (do not disable unless mutex fails).
   - name: us_session_track
+    symbol_set: crypto
     qty: "0.001"
     leverage: 100
     # 11/10 sample-gather: floor 3→2 (still under 1500 notional cap).
@@ -278,12 +306,13 @@ strategies:
     one_symbol_open: true
     cooldown_sec: 180
     loss_cooldown_sec: 300
-  # Short-term reversal (显示名 Short term reversal): US 09:30 ET open impulse → fade.
+  # Short-term reversal: US 09:30 ET open impulse → fade on Binance us_index TradFi.
   # Own 500U book. enabled:false → zero opens/closes (no book). Not a global filter.
   # Caps match tick/us conservatism. Toggle: set enabled: false to fully no-op.
   - name: short_term_reversal
     enabled: true
-    qty: "0.001"
+    symbol_set: us_index
+    qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
     max_notional_usdt: 2000
@@ -300,13 +329,14 @@ strategies:
     buy_ratio_min: 0.52
     cooldown_sec: 180
     loss_cooldown_sec: 300
-  # Overnight fade（隔夜大涨跌次日回吐）: prior ET-day large move → fade next session /
+  # Overnight fade（隔夜大涨跌次日回吐）: prior ET-day large move → fade on us_index /
   # Friday→weekend. Own 500U book. enabled:false → complete no-op. Not a global filter.
   # Hard: (A) RTH close window 16:00–16:15 ET same-day fade OR (B) next ET day 00:00+;
   # weekend force-flat by Sunday 20:00 ET; large-move only; one-shot; max 1 open / ET day.
   - name: overnight_fade
     enabled: true
-    qty: "0.001"
+    symbol_set: us_index
+    qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
     max_notional_usdt: 2000
@@ -333,13 +363,14 @@ strategies:
     max_opens_per_day: 1
     cooldown_sec: 300
     loss_cooldown_sec: 600
-  # US macro event scalp: CPI / NFP / FOMC / Fed Chair speech (+ PPI/PCE) → BTC/ETH paper.
+  # US macro event scalp: CPI / NFP / FOMC / Fed Chair speech (+ PPI/PCE) → us_index paper.
   # Own 500U book. enabled:false → complete no-op (never constructed). NOT a global filter.
   # Signal: macrocal + news/Polymarket; live Powell/Fed Chair hawkish→short dovish→long.
   # Honest limit: headline lexicon ≠ transcript NLP / official surprise; no profit guarantee.
   - name: macro_event_scalp
     enabled: true
-    qty: "0.001"
+    symbol_set: us_index
+    qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
     max_notional_usdt: 1500

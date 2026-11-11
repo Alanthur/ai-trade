@@ -347,7 +347,8 @@ func msTime(ms int64) time.Time {
 // Ensure Feed implements exchange.MarketDataFeed.
 var _ exchange.MarketDataFeed = (*Feed)(nil)
 
-// DefaultSpecs returns Phase-1 BTC/ETH USDT-M instrument stubs.
+// DefaultSpecs returns Phase-1 USDT-M instrument stubs (crypto + US equity TradFi).
+// Index specs match Binance fapi LOT_SIZE for SPY/QQQ/IWM TradFi perpetuals (step 0.01).
 func DefaultSpecs() map[exchange.Symbol]exchange.InstrumentSpec {
 	return map[exchange.Symbol]exchange.InstrumentSpec{
 		"BTCUSDT": {
@@ -369,6 +370,36 @@ func DefaultSpecs() map[exchange.Symbol]exchange.InstrumentSpec {
 			QtyPrecision:   3,
 			PricePrecision: 2,
 			MaxLeverage:    100,
+		},
+		"SPYUSDT": {
+			Symbol:         "SPYUSDT",
+			AssetClass:     exchange.AssetClassUSEquity,
+			QuoteCurrency:  "USDT",
+			PriceTickSize:  "0.01",
+			QtyStepSize:    "0.01",
+			QtyPrecision:   2,
+			PricePrecision: 5,
+			MaxLeverage:    20,
+		},
+		"QQQUSDT": {
+			Symbol:         "QQQUSDT",
+			AssetClass:     exchange.AssetClassUSEquity,
+			QuoteCurrency:  "USDT",
+			PriceTickSize:  "0.01",
+			QtyStepSize:    "0.01",
+			QtyPrecision:   2,
+			PricePrecision: 5,
+			MaxLeverage:    20,
+		},
+		"IWMUSDT": {
+			Symbol:         "IWMUSDT",
+			AssetClass:     exchange.AssetClassUSEquity,
+			QuoteCurrency:  "USDT",
+			PriceTickSize:  "0.01",
+			QtyStepSize:    "0.01",
+			QtyPrecision:   2,
+			PricePrecision: 5,
+			MaxLeverage:    20,
 		},
 	}
 }

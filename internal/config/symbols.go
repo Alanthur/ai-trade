@@ -1,0 +1,152 @@
+package config
+
+import (
+	"strings"
+)
+
+// Built-in symbol set names for YAML symbol_set / symbol_sets.
+const (
+	SymbolSetCrypto  = "crypto"
+	SymbolSetUSIndex = "us_index"
+)
+
+// BuiltinSymbolSets returns the Phase-1 named tradeable sets.
+//
+// us_index uses Binance USDT-M TradFi equity perpetuals (official fapi exchangeInfo):
+//   - SPYUSDT  — SPDR S&P 500 ETF (S&P 500 proxy)
+//   - QQQUSDT  — Invesco QQQ (Nasdaq-100 proxy)
+//   - IWMUSDT  — iShares Russell 2000 ETF (closest liquid third broad-US equity TradFi perp)
+//
+// Honest gap: Dow Jones / DIA has no EQUITY TradFi perpetual on Binance as of 2026-11-11.
+// Futures DIAUSDT is the unrelated crypto Dia token (underlyingType=COIN). Spot has
+// SPYBUSDT/QQQBUSDT bStocks but no DIABUSDT; this daemon stays on USDT-M futures.
+func BuiltinSymbolSets() map[string][]string {
+	return map[string][]string{
+		SymbolSetCrypto: {
+			"BTCUSDT",
+			"ETHUSDT",
+		},
+		SymbolSetUSIndex: {
+			"SPYUSDT",
+			"QQQUSDT",
+			"IWMUSDT",
+		},
+	}
+}
+
+// USOrientedStrategy reports strategies that default to the us_index symbol set.
+func USOrientedStrategy(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "overnight_fade", "short_term_reversal", "macro_event_scalp":
+		return true
+	default:
+		return false
+	}
+}
+
+// EnsureSymbolSets fills missing built-in sets without overwriting YAML overrides.
+func EnsureSymbolSets(cfg *Root) {
+	if cfg == nil {
+		return
+	}
+	if cfg.SymbolSets == nil {
+		cfg.SymbolSets = map[string][]string{}
+	}
+	for k, v := range BuiltinSymbolSets() {
+		if len(cfg.SymbolSets[k]) == 0 {
+			cfg.SymbolSets[k] = append([]string(nil), v...)
+		} else {
+			cfg.SymbolSets[k] = normalizeSymbolList(cfg.SymbolSets[k])
+		}
+	}
+}
+
+// ApplyStrategySymbolDefaults assigns symbol_set when neither symbols nor symbol_set is set.
+func ApplyStrategySymbolDefaults(sc *StrategyConfig) {
+	if sc == nil {
+		return
+	}
+	if len(sc.Symbols) > 0 {
+		sc.Symbols = normalizeSymbolList(sc.Symbols)
+		return
+	}
+	if strings.TrimSpace(sc.SymbolSet) != "" {
+		sc.SymbolSet = strings.ToLower(strings.TrimSpace(sc.SymbolSet))
+		return
+	}
+	if USOrientedStrategy(sc.Name) {
+		sc.SymbolSet = SymbolSetUSIndex
+		return
+	}
+	sc.SymbolSet = SymbolSetCrypto
+}
+
+// ResolveStrategySymbols returns the tradeable symbols for one strategy book.
+// Precedence: explicit symbols > symbol_set lookup > US/crypto name default.
+func ResolveStrategySymbols(root Root, sc StrategyConfig) []string {
+	if len(sc.Symbols) > 0 {
+		return normalizeSymbolList(sc.Symbols)
+	}
+	setName := strings.ToLower(strings.TrimSpace(sc.SymbolSet))
+	if setName == "" {
+		if USOrientedStrategy(sc.Name) {
+			setName = SymbolSetUSIndex
+		} else {
+			setName = SymbolSetCrypto
+		}
+	}
+	if root.SymbolSets != nil {
+		if got := root.SymbolSets[setName]; len(got) > 0 {
+			return normalizeSymbolList(got)
+		}
+	}
+	if builtin := BuiltinSymbolSets()[setName]; len(builtin) > 0 {
+		return append([]string(nil), builtin...)
+	}
+	return append([]string(nil), BuiltinSymbolSets()[SymbolSetCrypto]...)
+}
+
+// ExpandMarketSymbols unions top-level symbols with every enabled strategy's tradeables.
+// Order prefers crypto then us_index so regime primary stays BTCUSDT when present.
+func ExpandMarketSymbols(root Root) []string {
+	EnsureSymbolSets(&root)
+	ordered := make([]string, 0, 8)
+	seen := map[string]struct{}{}
+	add := func(list []string) {
+		for _, s := range normalizeSymbolList(list) {
+			if _, ok := seen[s]; ok {
+				continue
+			}
+			seen[s] = struct{}{}
+			ordered = append(ordered, s)
+		}
+	}
+	// Prefer built-in order first so BTC remains regime primary.
+	add(root.SymbolSets[SymbolSetCrypto])
+	add(root.SymbolSets[SymbolSetUSIndex])
+	add(root.Symbols)
+	for _, sc := range EnabledStrategies(root) {
+		add(ResolveStrategySymbols(root, sc))
+	}
+	if len(ordered) == 0 {
+		return append([]string(nil), BuiltinSymbolSets()[SymbolSetCrypto]...)
+	}
+	return ordered
+}
+
+func normalizeSymbolList(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := map[string]struct{}{}
+	for _, s := range raw {
+		s = strings.ToUpper(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	return out
+}

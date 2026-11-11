@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -564,5 +565,86 @@ telegram:
 	}
 	if cfg.Telegram.BotToken != "" {
 		t.Fatal("token must stay empty placeholder")
+	}
+}
+
+func TestUSIndexSymbolSets(t *testing.T) {
+	cfg := Default()
+	if got := cfg.SymbolSets[SymbolSetUSIndex]; len(got) != 3 || got[0] != "SPYUSDT" {
+		t.Fatalf("us_index set=%v", got)
+	}
+	wantMarket := []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "IWMUSDT"}
+	if len(cfg.Symbols) < len(wantMarket) {
+		t.Fatalf("market symbols=%v", cfg.Symbols)
+	}
+	for i, s := range wantMarket {
+		if cfg.Symbols[i] != s {
+			t.Fatalf("symbols[%d]=%s want %s (full=%v)", i, cfg.Symbols[i], s, cfg.Symbols)
+		}
+	}
+	for _, name := range []string{"overnight_fade", "short_term_reversal", "macro_event_scalp"} {
+		var sc StrategyConfig
+		for _, s := range EnabledStrategies(cfg) {
+			if s.Name == name {
+				sc = s
+				break
+			}
+		}
+		if sc.Name == "" {
+			t.Fatalf("missing strategy %s", name)
+		}
+		got := ResolveStrategySymbols(cfg, sc)
+		if len(got) != 3 || got[0] != "SPYUSDT" || got[1] != "QQQUSDT" || got[2] != "IWMUSDT" {
+			t.Fatalf("%s symbols=%v", name, got)
+		}
+		if sc.Qty != "0.01" {
+			t.Fatalf("%s qty=%s want 0.01", name, sc.Qty)
+		}
+	}
+	ma := ResolveStrategySymbols(cfg, StrategyConfig{Name: "ma_crossover"})
+	if len(ma) != 2 || ma[0] != "BTCUSDT" {
+		t.Fatalf("crypto default=%v", ma)
+	}
+}
+
+func TestLoadSymbolSetFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+symbol_sets:
+  us_index: [SPYUSDT, QQQUSDT]
+strategies:
+  - name: overnight_fade
+    symbol_set: us_index
+    qty: "0.01"
+  - name: ma_crossover
+    symbols: [BTCUSDT]
+    qty: "0.001"
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	strats := EnabledStrategies(cfg)
+	if len(strats) != 2 {
+		t.Fatalf("strats=%d", len(strats))
+	}
+	fade := ResolveStrategySymbols(cfg, strats[0])
+	if len(fade) != 2 || fade[0] != "SPYUSDT" {
+		t.Fatalf("fade=%v", fade)
+	}
+	ma := ResolveStrategySymbols(cfg, strats[1])
+	if len(ma) != 1 || ma[0] != "BTCUSDT" {
+		t.Fatalf("ma=%v", ma)
+	}
+	// Market union must include both crypto seed and strategy symbols.
+	joined := strings.Join(cfg.Symbols, ",")
+	for _, need := range []string{"BTCUSDT", "SPYUSDT", "QQQUSDT"} {
+		if !strings.Contains(joined, need) {
+			t.Fatalf("market symbols missing %s: %v", need, cfg.Symbols)
+		}
 	}
 }

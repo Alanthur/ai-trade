@@ -70,6 +70,10 @@ type book struct {
 	router exchange.OrderRouter // PaperBroker or BinanceLiveBroker
 	store  *paper.JSONStore
 
+	// tradeSymbols is the allowlist for strategy OnMark/OnKline/OnTick (nil/empty = all).
+	// Marks still update every book engine for equity/marking; only signal generation is filtered.
+	tradeSymbols map[exchange.Symbol]struct{}
+
 	// invert: flip open side + use mirrored TP/SL thresholds below.
 	invert bool
 	// Per-book exit thresholds (mirrored when invert; else inherit paper globals).
@@ -83,6 +87,14 @@ type book struct {
 	dayKey      string // YYYY-MM-DD in daemon loc
 	dayRealized decimal.Decimal
 	dayPaused   bool
+}
+
+func (b *book) acceptsSymbol(sym exchange.Symbol) bool {
+	if b == nil || len(b.tradeSymbols) == 0 {
+		return true
+	}
+	_, ok := b.tradeSymbols[sym]
+	return ok
 }
 
 // App is the single in-process runtime: market feed + strategies + paper + review scheduler.
@@ -315,6 +327,11 @@ func New(opts Options) (*App, error) {
 		} else {
 			router = broker.NewPaperBroker(engine)
 		}
+		tradeSyms := config.ResolveStrategySymbols(cfg, sc)
+		allow := make(map[exchange.Symbol]struct{}, len(tradeSyms))
+		for _, sym := range tradeSyms {
+			allow[exchange.Symbol(sym)] = struct{}{}
+		}
 		bk := &book{
 			id:            id,
 			cfg:           sc,
@@ -322,6 +339,7 @@ func New(opts Options) (*App, error) {
 			engine:        engine,
 			router:        router,
 			store:         store,
+			tradeSymbols:  allow,
 			invert:        invert,
 			takeProfitBPS: bookTPBPS,
 			stopLossBPS:   bookSLBPS,
@@ -334,6 +352,11 @@ func New(opts Options) (*App, error) {
 			bk.takeProfit = 0
 			bk.stopLoss = 0
 		}
+		log.Info("strategy symbols",
+			"strategy", id,
+			"symbol_set", sc.SymbolSet,
+			"symbols", strings.Join(tradeSyms, ","),
+		)
 		if invert {
 			log.Info("strategy invert_signals on",
 				"strategy", id,
@@ -859,6 +882,9 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
 				a.maybeManageExits(ctx, m.Symbol)
 				for _, b := range a.books {
+					if !b.acceptsSymbol(m.Symbol) {
+						continue
+					}
 					sigs, err := b.strat.OnMark(ctx, m)
 					a.applySignals(ctx, b, sigs, err)
 				}
@@ -886,6 +912,9 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 			}
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade && k.Closed {
 				for _, b := range a.books {
+					if !b.acceptsSymbol(k.Symbol) {
+						continue
+					}
 					sigs, err := b.strat.OnKline(ctx, k)
 					a.applySignals(ctx, b, sigs, err)
 				}
@@ -913,6 +942,9 @@ func (a *App) consumeTicks(ctx context.Context, ticks <-chan exchange.Tick) {
 			}
 			if a.cfg.Daemon.AutoTradeEnabled() && !a.opts.SmokeAutoTrade {
 				for _, b := range a.books {
+					if !b.acceptsSymbol(t.Symbol) {
+						continue
+					}
 					sigs, err := b.strat.OnTick(ctx, t)
 					a.applySignals(ctx, b, sigs, err)
 				}

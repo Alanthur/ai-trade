@@ -253,7 +253,8 @@ func toSide(s exchange.Side) (futures.SideType, error) {
 	}
 }
 
-// formatQty rounds qty to a safe step for BTCUSDT/ETHUSDT perps.
+// formatQty rounds qty to a safe step for known USDT-M symbols.
+// Crypto BTC/ETH use 0.001; US equity TradFi index perps (SPY/QQQ/IWM) use 0.01.
 func formatQty(symbol, qty string) (string, error) {
 	q, err := decimal.NewFromString(strings.TrimSpace(qty))
 	if err != nil || !q.GreaterThan(decimal.Zero) {
@@ -261,10 +262,16 @@ func formatQty(symbol, qty string) (string, error) {
 	}
 	step := decimal.RequireFromString("0.001")
 	switch strings.ToUpper(symbol) {
-	case "BTCUSDT":
+	case "BTCUSDT", "ETHUSDT":
 		step = decimal.RequireFromString("0.001")
-	case "ETHUSDT":
-		step = decimal.RequireFromString("0.001")
+	case "SPYUSDT", "QQQUSDT", "IWMUSDT":
+		step = decimal.RequireFromString("0.01")
+	default:
+		if spec, ok := DefaultSpecs()[exchange.Symbol(strings.ToUpper(symbol))]; ok && spec.QtyStepSize != "" {
+			if s, err := decimal.NewFromString(spec.QtyStepSize); err == nil && s.GreaterThan(decimal.Zero) {
+				step = s
+			}
+		}
 	}
 	// Floor to step to avoid exceeding free margin on odd floats.
 	q = q.Div(step).Floor().Mul(step)

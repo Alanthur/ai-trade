@@ -13,6 +13,16 @@ func TestFormatQty(t *testing.T) {
 	if _, err := formatQty("ETHUSDT", "0.0004"); err == nil {
 		t.Fatal("expected zero-round error")
 	}
+	got, err = formatQty("SPYUSDT", "0.019")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != "0.01" {
+		t.Fatalf("SPY step got %s", got)
+	}
+	if _, err := formatQty("QQQUSDT", "0.009"); err == nil {
+		t.Fatal("expected QQQ zero-round error")
+	}
 }
 
 func TestSanitizeClientID(t *testing.T) {

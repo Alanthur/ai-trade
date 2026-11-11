@@ -10,20 +10,23 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.26.1-macro-fed-speech"
+const Version = "0.27.0-binance-us-index"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
-	Market   MarketConfig   `yaml:"market"`
-	Symbols  []string       `yaml:"symbols"`
+	Market  MarketConfig `yaml:"market"`
+	Symbols []string     `yaml:"symbols"`
+	// SymbolSets names reusable tradeable lists (crypto, us_index). Strategies may
+	// reference them via symbol_set. Expanded into Symbols for market-data subscribe.
+	SymbolSets map[string][]string `yaml:"symbol_sets"`
 	// Exchange selects paper vs Binance USDT-M live execution (default auto → paper).
 	Exchange ExchangeConfig `yaml:"exchange"`
 	// Execution holds cross-cutting open/exit toggles (invert losers, etc.).
 	Execution ExecutionConfig `yaml:"execution"`
-	Paper    PaperConfig    `yaml:"paper"`
-	Risk     RiskConfig     `yaml:"risk"`
-	Timezone TimezoneConfig `yaml:"timezone"`
-	Daemon   DaemonConfig   `yaml:"daemon"`
+	Paper     PaperConfig     `yaml:"paper"`
+	Risk      RiskConfig      `yaml:"risk"`
+	Timezone  TimezoneConfig  `yaml:"timezone"`
+	Daemon    DaemonConfig    `yaml:"daemon"`
 	// Strategy is the single-strategy mode (used when Strategies is empty).
 	Strategy StrategyConfig `yaml:"strategy"`
 	// Strategies enables concurrent multi-strategy paper books when non-empty.
@@ -587,7 +590,7 @@ type StrategyConfig struct {
 	SundayExitMinET      int     `yaml:"sunday_exit_min_et"`
 	MaxOpensPerDay       int     `yaml:"max_opens_per_day"`
 
-	// Macro event scalp (US CPI/NFP/FOMC/Fed Chair speech windows → BTC/ETH paper)
+	// Macro event scalp (US CPI/NFP/FOMC/Fed Chair speech windows → index/crypto paper)
 	PostWindowSec      int     `yaml:"post_window_sec"`
 	PrePadSec          int     `yaml:"pre_pad_sec"`
 	MaxHoldSec         int     `yaml:"max_hold_sec"`
@@ -623,6 +626,12 @@ type StrategyConfig struct {
 	// execution.invert_signal. First-pass: mark recent autopsy loss leaders statically;
 	// future: auto-list from rolling review stats.
 	InvertSignals *bool `yaml:"invert_signals"`
+
+	// Symbols is an explicit tradeable allowlist for this book (wins over symbol_set).
+	Symbols []string `yaml:"symbols"`
+	// SymbolSet names a root.symbol_sets entry (crypto | us_index). Empty → name default:
+	// overnight_fade / short_term_reversal / macro_event_scalp → us_index; else crypto.
+	SymbolSet string `yaml:"symbol_set"`
 }
 
 // OneSymbolOpenEnabled reports whether this strategy allows only one open symbol at a time.
@@ -689,9 +698,10 @@ func (d DaemonConfig) AutoTradeEnabled() bool {
 func Default() Root {
 	auto := true
 	return Root{
-		Market:   MarketConfig{ID: "binance_usdm_mainnet_public"},
-		Symbols:  []string{"BTCUSDT", "ETHUSDT"},
-		Exchange: defaultExchange(),
+		Market:     MarketConfig{ID: "binance_usdm_mainnet_public"},
+		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "IWMUSDT"},
+		SymbolSets: BuiltinSymbolSets(),
+		Exchange:   defaultExchange(),
 		Paper: PaperConfig{
 			InitialEquityUSDT:           500,
 			MaxLeverage:                 100,
@@ -800,16 +810,18 @@ func Default() Root {
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
-				// US-open fade (ORR / morning-gap style) → crypto paper; own book.
-				Name: "short_term_reversal", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				// US-open fade (ORR / morning-gap style) → Binance US index TradFi paper; own book.
+				Name: "short_term_reversal", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetUSIndex,
 				OpenWindowMin: 15, FadeUntilMin: 30, MinFadeAfterMin: 5,
 				ImpulseBPS: 18, ReversalFrac: 0.35, PullbackBPS: 8,
 				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
-				// Prior ET-day large-move → next-day / weekend fade; own book.
-				Name: "overnight_fade", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				// Prior ET-day large-move → next-day / weekend fade on us_index; own book.
+				Name: "overnight_fade", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetUSIndex,
 				LargeMoveBPS: 200, LeadMoveBPS: 200,
 				LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
 				EntryStartMin: 0, EntryEndMin: 90,
@@ -821,8 +833,9 @@ func Default() Root {
 				CooldownSec: 300, LossCooldownSec: 600,
 			},
 			{
-				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) — own book; enabled:false → complete no-op.
-				Name: "macro_event_scalp", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) on us_index — own book.
+				Name: "macro_event_scalp", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetUSIndex,
 				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
 				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
 				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),
@@ -1016,6 +1029,17 @@ func mergeRoot(base, overlay Root) Root {
 	}
 	if len(overlay.Symbols) > 0 {
 		out.Symbols = overlay.Symbols
+	}
+	if len(overlay.SymbolSets) > 0 {
+		if out.SymbolSets == nil {
+			out.SymbolSets = map[string][]string{}
+		}
+		for k, v := range overlay.SymbolSets {
+			if len(v) == 0 {
+				continue
+			}
+			out.SymbolSets[k] = append([]string(nil), v...)
+		}
 	}
 	out.Exchange = mergeExchange(out.Exchange, overlay.Exchange)
 	if overlay.Paper.InitialEquityUSDT != 0 {
@@ -1383,6 +1407,7 @@ func applyDefaults(cfg *Root) {
 	if cfg.Market.ID == "" {
 		cfg.Market.ID = "binance_usdm_mainnet_public"
 	}
+	EnsureSymbolSets(cfg)
 	if len(cfg.Symbols) == 0 {
 		cfg.Symbols = []string{"BTCUSDT", "ETHUSDT"}
 	}
@@ -1476,9 +1501,12 @@ func applyDefaults(cfg *Root) {
 		cfg.Daemon.PersistQuotesEverySec = def.Daemon.PersistQuotesEverySec
 	}
 	cfg.Strategy = withStrategyDefaults(cfg.Strategy, def.Strategy)
+	ApplyStrategySymbolDefaults(&cfg.Strategy)
 	for i := range cfg.Strategies {
 		cfg.Strategies[i] = withStrategyDefaults(cfg.Strategies[i], def.Strategy)
+		ApplyStrategySymbolDefaults(&cfg.Strategies[i])
 	}
+	cfg.Symbols = ExpandMarketSymbols(*cfg)
 	applySignalsDefaults(&cfg.Signals)
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
