@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.27.0 binance-us-index (2026-11-11): US strategies trade Binance TradFi index perps
-# (SPYUSDT/QQQUSDT/IWMUSDT). Dow/DIA equity TradFi not listed — IWM is closest third.
-# Prior: 0.26.1 macro-fed-speech; 0.26.0 macro-event-scalp; 0.25.3 overnight-fade.
+# v0.27.1 binance-us-index (2026-11-11): US strategies trade Binance TradFi index perps
+# (SPYUSDT + QQQUSDT only). Dow/DIA equity TradFi not listed — skip IWM/Russell.
+# Prior: 0.27.0 (+IWM); 0.26.1 macro-fed-speech; 0.26.0 macro-event-scalp.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -14,7 +14,6 @@ symbols:
   - ETHUSDT
   - SPYUSDT
   - QQQUSDT
-  - IWMUSDT
 
 # Named sets referenced by strategies.symbol_set (explicit strategies.symbols wins).
 symbol_sets:
@@ -23,9 +22,9 @@ symbol_sets:
     - ETHUSDT
   us_index:
     # Binance USDT-M TRADIFI_PERPETUAL EQUITY (fapi exchangeInfo, verified 2026-11-11).
+    # 纳指+标普 only — Dow/DIA TradFi absent; IWM (Russell) intentionally omitted.
     - SPYUSDT   # S&P 500 via SPY ETF
     - QQQUSDT   # Nasdaq-100 via QQQ ETF
-    - IWMUSDT   # Russell 2000 (Dow/DIA equity TradFi absent; DIAUSDT futures = crypto Dia)
 
 # Execution venue: paper (default) vs Binance USDT-M live.
 # Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret.

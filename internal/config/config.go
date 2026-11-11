@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.27.0-binance-us-index"
+const Version = "0.27.1-binance-us-index"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -699,7 +699,7 @@ func Default() Root {
 	auto := true
 	return Root{
 		Market:     MarketConfig{ID: "binance_usdm_mainnet_public"},
-		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "IWMUSDT"},
+		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT"},
 		SymbolSets: BuiltinSymbolSets(),
 		Exchange:   defaultExchange(),
 		Paper: PaperConfig{

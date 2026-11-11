@@ -348,7 +348,8 @@ func msTime(ms int64) time.Time {
 var _ exchange.MarketDataFeed = (*Feed)(nil)
 
 // DefaultSpecs returns Phase-1 USDT-M instrument stubs (crypto + US equity TradFi).
-// Index specs match Binance fapi LOT_SIZE for SPY/QQQ/IWM TradFi perpetuals (step 0.01).
+// Index specs match Binance fapi LOT_SIZE for SPY/QQQ TradFi perpetuals (step 0.01).
+// IWMUSDT stub kept for optional manual use; default us_index is SPY+QQQ only.
 func DefaultSpecs() map[exchange.Symbol]exchange.InstrumentSpec {
 	return map[exchange.Symbol]exchange.InstrumentSpec{
 		"BTCUSDT": {

@@ -15,11 +15,11 @@ const (
 // us_index uses Binance USDT-M TradFi equity perpetuals (official fapi exchangeInfo):
 //   - SPYUSDT  — SPDR S&P 500 ETF (S&P 500 proxy)
 //   - QQQUSDT  — Invesco QQQ (Nasdaq-100 proxy)
-//   - IWMUSDT  — iShares Russell 2000 ETF (closest liquid third broad-US equity TradFi perp)
 //
 // Honest gap: Dow Jones / DIA has no EQUITY TradFi perpetual on Binance as of 2026-11-11.
 // Futures DIAUSDT is the unrelated crypto Dia token (underlyingType=COIN). Spot has
 // SPYBUSDT/QQQBUSDT bStocks but no DIABUSDT; this daemon stays on USDT-M futures.
+// Russell 2000 (IWMUSDT) is intentionally omitted — user scope is 纳指+标普 only.
 func BuiltinSymbolSets() map[string][]string {
 	return map[string][]string{
 		SymbolSetCrypto: {
@@ -29,7 +29,6 @@ func BuiltinSymbolSets() map[string][]string {
 		SymbolSetUSIndex: {
 			"SPYUSDT",
 			"QQQUSDT",
-			"IWMUSDT",
 		},
 	}
 }

@@ -570,16 +570,21 @@ telegram:
 
 func TestUSIndexSymbolSets(t *testing.T) {
 	cfg := Default()
-	if got := cfg.SymbolSets[SymbolSetUSIndex]; len(got) != 3 || got[0] != "SPYUSDT" {
+	if got := cfg.SymbolSets[SymbolSetUSIndex]; len(got) != 2 || got[0] != "SPYUSDT" || got[1] != "QQQUSDT" {
 		t.Fatalf("us_index set=%v", got)
 	}
-	wantMarket := []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "IWMUSDT"}
+	wantMarket := []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT"}
 	if len(cfg.Symbols) < len(wantMarket) {
 		t.Fatalf("market symbols=%v", cfg.Symbols)
 	}
 	for i, s := range wantMarket {
 		if cfg.Symbols[i] != s {
 			t.Fatalf("symbols[%d]=%s want %s (full=%v)", i, cfg.Symbols[i], s, cfg.Symbols)
+		}
+	}
+	for _, s := range cfg.Symbols {
+		if s == "IWMUSDT" {
+			t.Fatal("IWMUSDT must not be in market symbols")
 		}
 	}
 	for _, name := range []string{"overnight_fade", "short_term_reversal", "macro_event_scalp"} {
@@ -594,7 +599,7 @@ func TestUSIndexSymbolSets(t *testing.T) {
 			t.Fatalf("missing strategy %s", name)
 		}
 		got := ResolveStrategySymbols(cfg, sc)
-		if len(got) != 3 || got[0] != "SPYUSDT" || got[1] != "QQQUSDT" || got[2] != "IWMUSDT" {
+		if len(got) != 2 || got[0] != "SPYUSDT" || got[1] != "QQQUSDT" {
 			t.Fatalf("%s symbols=%v", name, got)
 		}
 		if sc.Qty != "0.01" {
