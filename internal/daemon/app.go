@@ -19,6 +19,7 @@ import (
 	"ai-trade/internal/exchange/binance"
 	"ai-trade/internal/exchange/usstock"
 	"ai-trade/internal/market"
+	"ai-trade/internal/notify"
 	"ai-trade/internal/paper"
 	"ai-trade/internal/review"
 	"ai-trade/internal/risk"
@@ -141,6 +142,12 @@ type App struct {
 	// tradeMu serializes opens/closes against paper auto-reset archive/reload.
 	tradeMu   sync.Mutex
 	autoReset autoResetState
+
+	// Optional Telegram fill notifications (Nop when disabled / secrets empty).
+	tg notify.Notifier
+	// openAt tracks first open time per strategy+symbol for hold duration on close.
+	openAtMu sync.Mutex
+	openAt   map[string]time.Time
 }
 
 // New builds a daemon App (does not start I/O).
@@ -366,6 +373,8 @@ func New(opts Options) (*App, error) {
 		fundingPauseAbs: cfg.Paper.FundingPauseAbs(),
 		fundingCli:      binance.NewFundingClient(),
 		funding:         make(map[exchange.Symbol]float64),
+		tg:              notify.New(cfg.Telegram, log),
+		openAt:          make(map[string]time.Time),
 	}
 	if opts.SmokeAutoTrade {
 		app.takeProfitBPS = 0
@@ -507,6 +516,26 @@ func (a *App) strategyNames() string {
 	return strings.Join(names, ",")
 }
 
+// printTelegramBanner reports whether fill notifications will be sent (never logs the token).
+func (a *App) printTelegramBanner() {
+	if a.tg != nil && a.tg.Enabled() {
+		chat := strings.TrimSpace(a.cfg.Telegram.ChatID)
+		envName := strings.TrimSpace(a.cfg.Telegram.ChatIDEnv)
+		if envName == "" {
+			envName = "AITRADE_TELEGRAM_CHAT_ID"
+		}
+		if v, ok := os.LookupEnv(envName); ok && strings.TrimSpace(v) != "" {
+			chat = strings.TrimSpace(v)
+		}
+		if chat == "" {
+			chat = "(set)"
+		}
+		fmt.Printf("telegram=ON chat_id=%s (async fill notify; token not logged)\n", chat)
+		return
+	}
+	fmt.Println("telegram=OFF (enabled=false or bot_token/chat_id empty — fills still trade; no TG push)")
+}
+
 // printExecutionBanner logs a clear PAPER vs LIVE startup line (keys masked).
 func (a *App) printExecutionBanner() {
 	mode := a.execMode
@@ -582,6 +611,7 @@ func (a *App) Run(ctx context.Context) error {
 
 	fmt.Printf("ai-trade daemon %s\n", config.Version)
 	a.printExecutionBanner()
+	a.printTelegramBanner()
 	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
 		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
 		a.cfg.Daemon.AutoTradeEnabled(), a.cfg.Daemon.ReviewAt, a.cfg.Timezone.DayCut)
@@ -789,6 +819,9 @@ func (a *App) gracefulShutdown(wg *sync.WaitGroup, reason error) {
 		if err := b.store.Flush(b.engine.Account().Snapshot()); err != nil {
 			a.log.Warn("shutdown: flush paper", "strategy", b.id, "err", err)
 		}
+	}
+	if a.tg != nil {
+		a.tg.Close()
 	}
 
 	if waitGroupOrTimeout(wg, ShutdownTimeout) {
@@ -1588,7 +1621,8 @@ func (a *App) fundingBlocksOpen(sig strategy.Signal) (bool, string) {
 	return false, ""
 }
 
-// logTrade prints a dedicated colored TRADE line (A-share PnL colors) plus a slog breadcrumb.
+// logTrade prints a dedicated colored TRADE line (A-share PnL colors) plus a slog breadcrumb,
+// and enqueues an optional Telegram summary (non-blocking; no-op when TG disabled).
 func (a *App) logTrade(strategyID string, ack exchange.OrderAck, reason string) {
 	console.PrintAck(strategyID, ack, os.Stderr)
 	a.log.Info("paper fill",
@@ -1601,6 +1635,69 @@ func (a *App) logTrade(strategyID string, ack exchange.OrderAck, reason string) 
 		"realized_pnl", ack.RealizedPnL,
 		"fee", ack.Fee,
 		"reason", reason)
+	a.notifyTelegram(strategyID, ack, reason)
+}
+
+func (a *App) notifyTelegram(strategyID string, ack exchange.OrderAck, reason string) {
+	if a.tg == nil || !a.tg.Enabled() {
+		return
+	}
+	now := time.Now()
+	if a.opts.Clock != nil {
+		now = a.opts.Clock.Now()
+	}
+	lev := 0
+	for _, b := range a.books {
+		if b != nil && b.id == strategyID {
+			lev = b.cfg.Leverage
+			break
+		}
+	}
+	mode := "PAPER"
+	if a.execMode == broker.ModeLive {
+		mode = "LIVE"
+	}
+	hold := a.trackHold(strategyID, ack.Symbol, ack.Message, now)
+	a.tg.Notify(notify.FromAck(strategyID, ack, mode, lev, reason, hold, now))
+}
+
+func openAtKey(strategyID string, sym exchange.Symbol) string {
+	return strategyID + "|" + string(sym)
+}
+
+// trackHold records open time on open/increase; returns hold duration on close/reduce.
+func (a *App) trackHold(strategyID string, sym exchange.Symbol, action string, now time.Time) time.Duration {
+	key := openAtKey(strategyID, sym)
+	a.openAtMu.Lock()
+	defer a.openAtMu.Unlock()
+	if a.openAt == nil {
+		a.openAt = make(map[string]time.Time)
+	}
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "open":
+		a.openAt[key] = now
+		return 0
+	case "increase":
+		if _, ok := a.openAt[key]; !ok {
+			a.openAt[key] = now
+		}
+		return 0
+	case "close", "reduce":
+		opened, ok := a.openAt[key]
+		if !ok {
+			return 0
+		}
+		hold := now.Sub(opened)
+		if strings.EqualFold(action, "close") {
+			delete(a.openAt, key)
+		}
+		if hold < 0 {
+			return 0
+		}
+		return hold
+	default:
+		return 0
+	}
 }
 
 func (a *App) generateReview(ctx context.Context, day time.Time) error {

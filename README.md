@@ -248,6 +248,23 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `charts.output_dir` | `data/charts` | PNG 目录，如 `BTCUSDT-5m-20261027-1500-1700.png` |
 | `charts.persist_dir` | `data/klines/5m` | 可选 JSONL 仅 OHLC（按 lookback 滚动） |
 | `charts.color_style` | `ashare` | `ashare`=涨红跌绿（与 TRADE 控制台一致）；`western`=涨绿跌红 |
+| `telegram.enabled` | `false` | 开平仓群通知总开关；false 或空密钥 → 不推送 |
+| `telegram.bot_token` / `chat_id` | 空 | 后备；优先 env `AITRADE_TELEGRAM_BOT_TOKEN` / `AITRADE_TELEGRAM_CHAT_ID` |
+| `telegram.timeout_sec` | `5` | Bot API HTTP 超时（异步队列，不堵交易环） |
+
+### Telegram 开平仓通知（可选）
+
+默认 **关闭**。仅当 `telegram.enabled: true` **且** `bot_token` + `chat_id` 非空（环境变量优先）时，每次开/平仓成交异步推送到群。空配置或 `enabled: false` → daemon 正常跑，启动日志 `telegram=OFF`，**不发明 token**。
+
+```powershell
+[System.Environment]::SetEnvironmentVariable("AITRADE_TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN", "User")
+[System.Environment]::SetEnvironmentVariable("AITRADE_TELEGRAM_CHAT_ID", "-100xxxxxxxxxx", "User")
+# YAML: telegram.enabled: true
+.\scripts\start-aitrade.ps1
+# 期望: telegram=ON chat_id=...
+```
+
+获取 `chat_id`：把 bot 拉进群 → 群里发一条消息 → 浏览器打开 `https://api.telegram.org/bot<TOKEN>/getUpdates` 看 `chat.id`（超级群多为负数）。
 
 ### 5 分钟 K 线出图
 
@@ -340,6 +357,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 - [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
+- [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
 
 ### 重启常驻 daemon
 

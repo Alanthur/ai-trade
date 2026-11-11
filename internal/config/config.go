@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.21.0-inverse-losers"
+const Version = "0.22.0-telegram-notify"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -36,6 +36,31 @@ type Root struct {
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
 	Regime RegimeGatingConfig `yaml:"regime"`
+	// Telegram optional async trade fill notifications (open/close) to a bot chat/group.
+	Telegram TelegramConfig `yaml:"telegram"`
+}
+
+// TelegramConfig posts concise fill summaries via Bot API when enabled + credentials set.
+// Prefer env AITRADE_TELEGRAM_BOT_TOKEN / AITRADE_TELEGRAM_CHAT_ID over YAML (never commit real tokens).
+// enabled=false OR empty token/chat_id → no-op (daemon still runs).
+type TelegramConfig struct {
+	// Enabled master latch (default false). Must be true AND non-empty token+chat to push.
+	Enabled *bool `yaml:"enabled"`
+	// BotToken from @BotFather (prefer env).
+	BotToken string `yaml:"bot_token"`
+	// ChatID is the group/supergroup/user chat id (often negative for groups).
+	ChatID string `yaml:"chat_id"`
+	// BotTokenEnv default AITRADE_TELEGRAM_BOT_TOKEN.
+	BotTokenEnv string `yaml:"bot_token_env"`
+	// ChatIDEnv default AITRADE_TELEGRAM_CHAT_ID.
+	ChatIDEnv string `yaml:"chat_id_env"`
+	// TimeoutSec HTTP timeout for sendMessage (default 5).
+	TimeoutSec int `yaml:"timeout_sec"`
+}
+
+// TelegramEnabled reports whether the YAML latch is on (default false).
+func (t TelegramConfig) TelegramEnabled() bool {
+	return t.Enabled != nil && *t.Enabled
 }
 
 // ExecutionConfig holds cross-cutting execution semantics shared by paper/live routers.
@@ -728,6 +753,19 @@ func Default() Root {
 		Charts:   defaultCharts(),
 		USEquity: defaultUSEquity(),
 		Regime:   defaultRegime(),
+		Telegram: defaultTelegram(),
+	}
+}
+
+func defaultTelegram() TelegramConfig {
+	off := false
+	return TelegramConfig{
+		Enabled:     &off,
+		BotToken:    "",
+		ChatID:      "",
+		BotTokenEnv: "AITRADE_TELEGRAM_BOT_TOKEN",
+		ChatIDEnv:   "AITRADE_TELEGRAM_CHAT_ID",
+		TimeoutSec:  5,
 	}
 }
 
@@ -996,9 +1034,33 @@ func mergeRoot(base, overlay Root) Root {
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	out.Telegram = mergeTelegram(out.Telegram, overlay.Telegram)
 	// InvertSignal is bool; honor explicit true from overlay (default remains false).
 	if overlay.Execution.InvertSignal {
 		out.Execution.InvertSignal = true
+	}
+	return out
+}
+
+func mergeTelegram(base, overlay TelegramConfig) TelegramConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.BotToken != "" {
+		out.BotToken = overlay.BotToken
+	}
+	if overlay.ChatID != "" {
+		out.ChatID = overlay.ChatID
+	}
+	if overlay.BotTokenEnv != "" {
+		out.BotTokenEnv = overlay.BotTokenEnv
+	}
+	if overlay.ChatIDEnv != "" {
+		out.ChatIDEnv = overlay.ChatIDEnv
+	}
+	if overlay.TimeoutSec != 0 {
+		out.TimeoutSec = overlay.TimeoutSec
 	}
 	return out
 }
@@ -1329,6 +1391,23 @@ func applyDefaults(cfg *Root) {
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
 	applyRegimeDefaults(&cfg.Regime)
+	applyTelegramDefaults(&cfg.Telegram)
+}
+
+func applyTelegramDefaults(t *TelegramConfig) {
+	def := defaultTelegram()
+	if t.Enabled == nil {
+		t.Enabled = def.Enabled
+	}
+	if t.BotTokenEnv == "" {
+		t.BotTokenEnv = def.BotTokenEnv
+	}
+	if t.ChatIDEnv == "" {
+		t.ChatIDEnv = def.ChatIDEnv
+	}
+	if t.TimeoutSec <= 0 {
+		t.TimeoutSec = def.TimeoutSec
+	}
 }
 
 func applyExchangeDefaults(e *ExchangeConfig) {

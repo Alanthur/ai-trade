@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.21.0 inverse-losers (2026-11-11): re-enable all strategies; invert 11/10 loss leaders (PAPER).
-# Prior 0.20.1 entry-loosen-sample; 0.20.0 binance-live; 0.19.8 daily-log.
+# v0.22.0 telegram-notify (2026-11-11): optional async TG open/close fill alerts (default OFF).
+# Prior 0.21.0 inverse-losers; 0.20.1 entry-loosen-sample; 0.20.0 binance-live.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -324,3 +324,15 @@ us_equity:
   ema_slow: 12
   poll_sec: 60
   api_key_env: FINNHUB_API_KEY
+
+# Optional Telegram Bot fill notifications (open/close) into a group/chat.
+# Push only when enabled=true AND bot_token + chat_id are non-empty (after env override).
+# Prefer env AITRADE_TELEGRAM_BOT_TOKEN / AITRADE_TELEGRAM_CHAT_ID — never commit real tokens.
+# enabled=false or empty secrets → no-op (daemon still trades; startup logs telegram=OFF).
+telegram:
+  enabled: false
+  bot_token: ""              # leave empty; prefer env
+  chat_id: ""                # group/supergroup id (often negative), or user chat id
+  bot_token_env: AITRADE_TELEGRAM_BOT_TOKEN
+  chat_id_env: AITRADE_TELEGRAM_CHAT_ID
+  timeout_sec: 5

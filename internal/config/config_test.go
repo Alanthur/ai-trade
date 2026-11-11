@@ -489,3 +489,47 @@ exchange:
 		t.Fatalf("mode=%s", cfg.Exchange.Mode)
 	}
 }
+
+func TestDefaultTelegramDisabled(t *testing.T) {
+	cfg := Default()
+	if cfg.Telegram.TelegramEnabled() {
+		t.Fatal("telegram should default off")
+	}
+	if cfg.Telegram.BotTokenEnv != "AITRADE_TELEGRAM_BOT_TOKEN" {
+		t.Fatalf("token env=%s", cfg.Telegram.BotTokenEnv)
+	}
+	if cfg.Telegram.ChatIDEnv != "AITRADE_TELEGRAM_CHAT_ID" {
+		t.Fatalf("chat env=%s", cfg.Telegram.ChatIDEnv)
+	}
+}
+
+func TestLoadTelegramFromYAML(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cfg.yaml")
+	body := `
+telegram:
+  enabled: true
+  bot_token: ""
+  chat_id: "-100123"
+  timeout_sec: 8
+`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Telegram.TelegramEnabled() {
+		t.Fatal("want telegram.enabled true")
+	}
+	if cfg.Telegram.ChatID != "-100123" {
+		t.Fatalf("chat_id=%s", cfg.Telegram.ChatID)
+	}
+	if cfg.Telegram.TimeoutSec != 8 {
+		t.Fatalf("timeout=%d", cfg.Telegram.TimeoutSec)
+	}
+	if cfg.Telegram.BotToken != "" {
+		t.Fatal("token must stay empty placeholder")
+	}
+}
