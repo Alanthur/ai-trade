@@ -330,7 +330,7 @@ us_equity:
 # Prefer env AITRADE_TELEGRAM_BOT_TOKEN / AITRADE_TELEGRAM_CHAT_ID — never commit real tokens.
 # enabled=false or empty secrets → no-op (daemon still trades; startup logs telegram=OFF).
 telegram:
-  enabled: false
+  enabled: true
   bot_token: ""              # leave empty; prefer env
   chat_id: ""                # group/supergroup id (often negative), or user chat id
   bot_token_env: AITRADE_TELEGRAM_BOT_TOKEN
