@@ -474,8 +474,11 @@ func TestDefaultYAMLInvertLosersPack(t *testing.T) {
 	if of.InvertSignalsEnabled(loaded.Execution) {
 		t.Fatal("overnight_fade should stay normal (no invert)")
 	}
-	if of.LargeMoveBPS != 150 || of.LeadMoveBPS != 80 || of.EntryEndMin != 90 {
+	if of.LargeMoveBPS != 200 || of.LeadMoveBPS != 100 || of.EntryEndMin != 90 {
 		t.Fatalf("overnight_fade defaults unexpected: %+v", of)
+	}
+	if of.SundayExitHourET != 20 || of.MaxOpensPerDay != 1 {
+		t.Fatalf("overnight_fade sunday/max_opens unexpected: %+v", of)
 	}
 	if of.Enabled != nil && !*of.Enabled {
 		t.Fatal("overnight_fade should default enabled")

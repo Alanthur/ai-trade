@@ -387,11 +387,11 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	}
 
 	// Close gate: hold if |realized| is below the economic floor (avoids fee-eating scratches).
-	// Bypass: stop_loss_bps (primary) or legacy stop_loss_abs / take_profit_bps|abs —
-	// bps stop MAY close even when |realized| < min_close (documented interaction).
+	// Bypass: Force (mandatory time stop), stop_loss_bps (primary) or legacy stop_loss_abs /
+	// take_profit_bps|abs — bps stop MAY close even when |realized| < min_close.
 	if e.minClose.GreaterThan(decimal.Zero) && realized.Abs().LessThan(e.minClose) {
 		pnlBPS := PnLBPS(pos.EntryPrice, qty, realized)
-		allowBypass := false
+		allowBypass := req.Force
 		if e.stopLossBPS.GreaterThan(decimal.Zero) && realized.IsNegative() &&
 			pnlBPS.Abs().GreaterThanOrEqual(e.stopLossBPS) {
 			allowBypass = true

@@ -191,6 +191,9 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			WeekendEntry:        cfg.WeekendEntry,
 			FridayThresholdMult: cfg.FridayThresholdMult,
 			FridaySizeMult:      cfg.FridaySizeMult,
+			SundayExitHourET:    cfg.SundayExitHourET,
+			SundayExitMinET:     cfg.SundayExitMinET,
+			MaxOpensPerDay:      cfg.MaxOpensPerDay,
 			CooldownSec:         cfg.CooldownSec,
 			LossCooldownSec:     cfg.LossCooldownSec,
 		}), nil

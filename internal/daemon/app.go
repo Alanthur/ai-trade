@@ -941,12 +941,15 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		a.log.Warn("strategy error", "strategy", b.id, "err", err)
 		return
 	}
-	if !a.strategyEnabled(b.id) {
-		return
-	}
 	for _, sig := range sigs {
+		// Mandatory force exits (e.g. overnight_fade Sunday) always run even if steering disabled.
+		if !sig.ForceClose && !a.strategyEnabled(b.id) {
+			continue
+		}
 		sig = a.maybeInvertSignal(b, sig)
-		sig = a.steerSignal(b.id, sig)
+		if !sig.ForceClose {
+			sig = a.steerSignal(b.id, sig)
+		}
 		if !sig.ReduceOnly {
 			if a.skipOpenAgainstSteerBias(b.id, sig) {
 				continue
@@ -1238,13 +1241,18 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		if !isLong {
 			closeSide = exchange.SideBuy
 		}
+		clientID := b.id + "-close"
+		if sig.ForceClose {
+			clientID = b.id + "-force-exit"
+		}
 		ack, err := b.router.Place(ctx, exchange.OrderRequest{
 			Symbol:     sym,
 			Side:       closeSide,
 			Type:       exchange.OrderTypeMarket,
 			Qty:        pos.Qty.String(),
 			ReduceOnly: true,
-			ClientID:   b.id + "-close",
+			Force:      sig.ForceClose,
+			ClientID:   clientID,
 		})
 		if err != nil {
 			var hold *paper.SkipMinHoldError
@@ -1259,10 +1267,12 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 			var skip *paper.SkipCloseError
 			if errors.As(err, &skip) {
 				// Hold; do not open the flip while abs realized is below the floor.
+				// ForceClose should already bypass min_close; log if it somehow still trips.
 				a.log.Info("hold (skip flip close below min abs PnL)",
 					"strategy", b.id, "symbol", sym,
 					"abs_realized_usdt", skip.AbsPnL.StringFixed(8),
 					"unrealized_usdt", skip.Unrealized.StringFixed(8),
+					"force", sig.ForceClose,
 					"reason", sig.Reason)
 				return nil
 			}

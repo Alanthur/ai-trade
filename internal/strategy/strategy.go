@@ -15,6 +15,9 @@ type Signal struct {
 	Qty        string
 	Leverage   int
 	ReduceOnly bool
+	// ForceClose bypasses paper min_close_abs for mandatory time stops (e.g. Sunday evening).
+	// Still subject to min_hold unless the position is already aged past it.
+	ForceClose bool
 	Reason     string
 	// MoveFrac is the absolute detected price move as a fraction of price
 	// (e.g. 12 bps → 0.0012). Used with mark*qty to form move_usdt for the open gate.

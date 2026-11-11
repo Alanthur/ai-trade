@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.25.0-overnight-fade"
+const Version = "0.25.1-overnight-fade-sunday-exit"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -578,6 +578,9 @@ type StrategyConfig struct {
 	WeekendEntry        *bool   `yaml:"weekend_entry"`
 	FridayThresholdMult float64 `yaml:"friday_threshold_mult"`
 	FridaySizeMult      float64 `yaml:"friday_size_mult"`
+	SundayExitHourET    int     `yaml:"sunday_exit_hour_et"`
+	SundayExitMinET     int     `yaml:"sunday_exit_min_et"`
+	MaxOpensPerDay      int     `yaml:"max_opens_per_day"`
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -788,10 +791,12 @@ func Default() Root {
 			{
 				// Prior ET-day large-move → next-day / weekend fade; own book.
 				Name: "overnight_fade", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
-				LargeMoveBPS: 150, LeadMoveBPS: 80,
+				LargeMoveBPS: 200, LeadMoveBPS: 100,
 				EntryStartMin: 0, EntryEndMin: 90,
-				FridayThresholdMult: 0.75, FridaySizeMult: 1.25,
+				FridayThresholdMult: 0.85, FridaySizeMult: 1.15,
 				WeekendEntry: boolPtr(true),
+				SundayExitHourET: 20, SundayExitMinET: 0,
+				MaxOpensPerDay: 1,
 				CooldownSec: 300, LossCooldownSec: 600,
 			},
 		},

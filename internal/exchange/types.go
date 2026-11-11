@@ -85,6 +85,8 @@ type OrderRequest struct {
 	Price    string // required for limit; ignored for market
 	Leverage int
 	ReduceOnly bool
+	// Force bypasses paper min_close_abs for mandatory exits (time stops). Live venues ignore.
+	Force    bool
 	ClientID string
 }
 
