@@ -214,10 +214,12 @@ func (f *Feed) SubscribeTick(ctx context.Context, symbols []exchange.Symbol, out
 			err := f.runReconnect(ctx, name, func() (doneC, stopC chan struct{}, err error) {
 				return futures.WsAggTradeServe(string(sym), func(ev *futures.WsAggTradeEvent) {
 					t := exchange.Tick{
-						Symbol:    exchange.Symbol(ev.Symbol),
-						Price:     ev.Price,
-						Qty:       ev.Quantity,
-						EventTime: msTime(ev.TradeTime),
+						Symbol:         exchange.Symbol(ev.Symbol),
+						Price:          ev.Price,
+						Qty:            ev.Quantity,
+						EventTime:      msTime(ev.TradeTime),
+						IsBuyerMaker:   ev.Maker, // Binance "m": buyer is maker → sell aggressor
+						AggressorKnown: true,
 					}
 					select {
 					case out <- t:

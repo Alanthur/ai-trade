@@ -71,6 +71,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 | `donchian_breakout` | `\|close−channelExtreme\|/close * mark * qty` |
 | `supertrend` | `\|close−ST\|/close * mark * qty` |
 | `poly_news` | 无价格波动；用 `paper.min_edge_bps` 作代理：`(edge_bps/1e4)*mark*qty` |
+| `short_term_reversal` | `max(pullback_bps, impulse×reversal_frac)/1e4 * mark * qty` |
 
 `-smoke` / `cmd/paper -smoke` / `cmd/review -smoke` 会**临时把门槛置 0**，以便小仓位冒烟仍能开平。常驻 daemon **不会**自动关闭门槛。
 
@@ -116,9 +117,11 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 | `macd_cross` | 收盘 1m | MACD/信号线交叉 + 可选零轴过滤；**仅趋势** | `macd_fast`, `macd_slow`, `macd_signal`, `macd_require_zero` |
 | `donchian_breakout` | 收盘 1m | Donchian 通道突破；**仅趋势** | `donchian_period`, `breakout_bps` |
 | `supertrend` | 收盘 1m | SuperTrend 翻向跟趋势；**仅趋势** | `supertrend_period`, `supertrend_mult` |
+| `us_session_track` | SPY/QQQ Yahoo | 美股 RTH 领先 → 同向加密纸单；盘外闲置 | `cooldown_sec`, `qty`, `leverage` |
+| `short_term_reversal` | SPY/QQQ + mark + aggTrade | 美股开盘冲高/杀跌后回撤 fade（ORR/晨间缺口风格）；成交意愿仅确认 | `open_window_min`, `fade_until_min`, `impulse_bps`, `reversal_frac`, `pullback_bps`, `require_flow_confirm` |
 | `manual` | — | 无自动信号（调试用） | — |
 
-默认 `strategies:` 启用**全部先验 + 全量化 pack**（含 `range_breakout` / `bollinger_bounce` / `supertrend`；约 12 本纸账户）。指标为仓库内纯 Go 实现（未引入 BBGO / cinar 依赖）。
+默认 `strategies:` 启用**全部先验 + 全量化 pack + short_term_reversal**（含 `range_breakout` / `bollinger_bounce` / `supertrend`；约 13 本纸账户）。指标为仓库内纯 Go 实现（未引入 BBGO / cinar 依赖）。
 
 ### 亏损策略反向（0.21 · invert_signals）
 
@@ -358,6 +361,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 - [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
 - [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
+- [x] `short_term_reversal` 美股开盘反转独立账本（ORR/晨间缺口风格；成交意愿仅确认；0.23.0）
 
 ### 重启常驻 daemon
 

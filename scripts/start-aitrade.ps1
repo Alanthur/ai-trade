@@ -17,6 +17,16 @@ Start-Sleep -Seconds 1
 & go build -o aitrade.exe ./cmd/aitrade
 if ($LASTEXITCODE -ne 0) { throw "go build failed" }
 
+# Pull User-scope secrets into this process so Start-Process children inherit them
+# (Hidden launches often miss User env that interactive shells already loaded).
+foreach ($name in @(
+    "AITRADE_TELEGRAM_BOT_TOKEN", "AITRADE_TELEGRAM_CHAT_ID",
+    "BINANCE_API_KEY", "BINANCE_API_SECRET"
+  )) {
+  $v = [Environment]::GetEnvironmentVariable($name, "User")
+  if ($v) { Set-Item -Path "Env:$name" -Value $v }
+}
+
 $day = Get-Date -Format "yyyy-MM-dd"
 Write-Host "Starting aitrade (daily log: data\aitrade-$day.log)..."
 Start-Process -FilePath (Join-Path $Root "aitrade.exe") `

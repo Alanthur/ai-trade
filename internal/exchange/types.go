@@ -68,6 +68,12 @@ type Tick struct {
 	Price     string    `json:"price"`
 	Qty       string    `json:"qty"`
 	EventTime time.Time `json:"event_time"`
+	// IsBuyerMaker mirrors Binance aggTrade "m": true = buyer was maker → sell aggressor
+	// (taker sold into bid); false = buy aggressor (taker bought into ask).
+	IsBuyerMaker bool `json:"is_buyer_maker,omitempty"`
+	// AggressorKnown is true when the feed populated IsBuyerMaker (public aggTrade).
+	// Synthetic/smoke ticks leave this false so strategies skip flow classification.
+	AggressorKnown bool `json:"aggressor_known,omitempty"`
 }
 
 // OrderRequest is a venue-agnostic order intent (Phase 1: paper only).

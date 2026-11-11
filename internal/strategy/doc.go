@@ -6,7 +6,9 @@
 // poly_news (news+Polymarket alignment -> Binance-perp paper only),
 // rsi_reversion, bollinger_bounce, ema_cross, macd_cross, donchian_breakout,
 // supertrend (quant pack; pure-Go indicators, no BBGO vendor),
-// us_session_track (US RTH SPY/QQQ Yahoo lead → crypto paper only), manual.
+// us_session_track (US RTH SPY/QQQ Yahoo lead → crypto paper only),
+// short_term_reversal (US-open impulse fade / ORR-style; flow confirm optional; own book),
+// manual.
 //
 // Each open Signal carries MoveFrac (or MoveKnown=false for poly_news) so the
 // daemon can size qty for paper.min_open_move_usdt within book margin*leverage:

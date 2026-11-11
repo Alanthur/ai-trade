@@ -74,8 +74,9 @@ func DefaultConfig() Config {
 			"macd_cross":        1.05,
 			"donchian_breakout": 1.05,
 			"supertrend":        1.0,
-			"us_session_track":  1.05, // US RTH lead; self-gated outside session
-			"manual":            1.0,
+			"us_session_track":     1.05, // US RTH lead; self-gated outside session
+			"short_term_reversal":  1.0,  // US-open fade; time-gated, own book
+			"manual":               1.0,
 		},
 	}
 }
@@ -254,27 +255,30 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"macd_cross":        true,
 		"donchian_breakout": true,
 		"supertrend":        true,
-		"us_session_track":  true,
-		"manual":            true,
+		"us_session_track":    true,
+		"short_term_reversal": true,
+		"manual":              true,
 	}
 	weights := map[string]float64{
-		"ma_crossover":      1.0,
-		"tick_momentum":     1.0,
-		"mean_reversion":    1.0,
-		"range_breakout":    1.0,
-		"poly_news":         0.0,
-		"rsi_reversion":     1.0,
-		"bollinger_bounce":  1.0,
-		"ema_cross":         1.0,
-		"macd_cross":        1.0,
-		"donchian_breakout": 1.0,
-		"supertrend":        1.0,
-		"us_session_track":  1.0,
-		"manual":            1.0,
+		"ma_crossover":         1.0,
+		"tick_momentum":        1.0,
+		"mean_reversion":       1.0,
+		"range_breakout":       1.0,
+		"poly_news":            0.0,
+		"rsi_reversion":        1.0,
+		"bollinger_bounce":     1.0,
+		"ema_cross":            1.0,
+		"macd_cross":           1.0,
+		"donchian_breakout":    1.0,
+		"supertrend":           1.0,
+		"us_session_track":     1.0,
+		"short_term_reversal":  1.0,
+		"manual":               1.0,
 	}
 	switch bias {
 	case BiasLong, BiasShort:
 		// Directional regime: favour momentum/breakout/MA; cut MR (trend fades fail).
+		// short_term_reversal stays modest — it fades the open, not chase.
 		weights["tick_momentum"] = 1.45
 		weights["range_breakout"] = 1.3
 		weights["donchian_breakout"] = 1.3
@@ -282,6 +286,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["macd_cross"] = 1.2
 		weights["supertrend"] = 1.2
 		weights["us_session_track"] = 1.15
+		weights["short_term_reversal"] = 0.85
 		weights["mean_reversion"] = 0.35
 		weights["rsi_reversion"] = 0.4
 		weights["bollinger_bounce"] = 0.4
@@ -298,6 +303,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		weights["mean_reversion"] = 0.95
 		weights["rsi_reversion"] = 1.05
 		weights["bollinger_bounce"] = 1.0
+		weights["short_term_reversal"] = 1.1 // open fade fits chop/exhaustion days
 		weights["tick_momentum"] = 0.65
 		weights["range_breakout"] = 0.75
 		weights["donchian_breakout"] = 0.7
@@ -314,6 +320,7 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		enabled["poly_news"] = false
 		weights["poly_news"] = 0
 		weights["tick_momentum"] *= 0.7
+		weights["short_term_reversal"] *= 0.75
 		weights["range_breakout"] *= 0.7
 		weights["donchian_breakout"] *= 0.7
 		weights["mean_reversion"] *= 0.7

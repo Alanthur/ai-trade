@@ -33,20 +33,34 @@ func NewYorkLocation() (*time.Location, error) {
 // on a weekday. Holidays are not excluded in Phase-1 (lead signal still usable
 // on thin holiday sessions; crypto paper only).
 func IsRegularSession(t time.Time) bool {
+	mins, ok := minutesSinceRTHOpen(t)
+	if !ok {
+		return false
+	}
+	closeSpan := float64((rthCloseHour*60+rthCloseMinute)-(rthOpenHour*60+rthOpenMinute))
+	return mins >= 0 && mins < closeSpan
+}
+
+// MinutesSinceRTHOpen returns fractional minutes since 09:30 America/New_York
+// when t is a weekday RTH calendar day; ok=false on weekends / before open clock day.
+// Values may be negative before the bell (pre-market) or ≥ RTH length after the close.
+func MinutesSinceRTHOpen(t time.Time) (mins float64, ok bool) {
+	return minutesSinceRTHOpen(t)
+}
+
+func minutesSinceRTHOpen(t time.Time) (mins float64, ok bool) {
 	loc, err := NewYorkLocation()
 	if err != nil {
-		// Fallback: treat as ET with fixed -5 (winter) — prefer never panic.
 		loc = time.FixedZone("EST", -5*3600)
 	}
 	local := t.In(loc)
 	wd := local.Weekday()
 	if wd == time.Saturday || wd == time.Sunday {
-		return false
+		return 0, false
 	}
-	mins := local.Hour()*60 + local.Minute()
-	open := rthOpenHour*60 + rthOpenMinute
-	closeM := rthCloseHour*60 + rthCloseMinute
-	return mins >= open && mins < closeM
+	open := time.Date(local.Year(), local.Month(), local.Day(),
+		rthOpenHour, rthOpenMinute, 0, 0, loc)
+	return local.Sub(open).Minutes(), true
 }
 
 // USEquityRTH implements exchange.SessionCalendar for US cash equities RTH.

@@ -23,6 +23,7 @@ var KnownNames = []string{
 	"donchian_breakout",
 	"supertrend",
 	"us_session_track",
+	"short_term_reversal",
 	"manual",
 }
 
@@ -154,6 +155,26 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Leverage:        cfg.Leverage,
 			CooldownSec:     cfg.CooldownSec,
 			LossCooldownSec: cfg.LossCooldownSec,
+		}), nil
+	case "short_term_reversal", "str", "open_fade", "opening_range_reversal":
+		flowWin := cfg.FlowWindow
+		if flowWin <= 0 {
+			flowWin = cfg.TickWindow
+		}
+		return NewShortTermReversal(ShortTermReversalConfig{
+			Qty:                cfg.Qty,
+			Leverage:           cfg.Leverage,
+			OpenWindowMin:      cfg.OpenWindowMin,
+			FadeUntilMin:       cfg.FadeUntilMin,
+			MinFadeAfterMin:    cfg.MinFadeAfterMin,
+			ImpulseBPS:         cfg.ImpulseBPS,
+			ReversalFrac:       cfg.ReversalFrac,
+			PullbackBPS:        cfg.PullbackBPS,
+			FlowWindow:         flowWin,
+			RequireFlowConfirm: cfg.RequireFlowConfirm,
+			BuyRatioMin:        cfg.BuyRatioMin,
+			CooldownSec:        cfg.CooldownSec,
+			LossCooldownSec:    cfg.LossCooldownSec,
 		}), nil
 	case "manual":
 		return Manual{}, nil

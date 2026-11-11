@@ -458,10 +458,17 @@ func TestDefaultYAMLInvertLosersPack(t *testing.T) {
 			t.Fatalf("%s invert=%v want %v", name, got, want)
 		}
 	}
-	for _, name := range []string{"range_breakout", "bollinger_bounce", "supertrend"} {
+	for _, name := range []string{"range_breakout", "bollinger_bounce", "supertrend", "short_term_reversal"} {
 		if _, ok := byName[name]; !ok {
 			t.Fatalf("%s should be enabled", name)
 		}
+	}
+	str := byName["short_term_reversal"]
+	if str.InvertSignalsEnabled(loaded.Execution) {
+		t.Fatal("short_term_reversal should stay normal (no invert)")
+	}
+	if str.OpenWindowMin != 15 || str.FadeUntilMin != 30 || str.ImpulseBPS != 18 {
+		t.Fatalf("short_term_reversal defaults unexpected: %+v", str)
 	}
 }
 

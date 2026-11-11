@@ -129,7 +129,7 @@ type App struct {
 	fundingMu  sync.Mutex
 	funding    map[exchange.Symbol]float64 // signed last funding rate
 
-	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track paper bias.
+	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track / short_term_reversal.
 	usLead *usstock.LeadPoller
 
 	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.
@@ -395,14 +395,14 @@ func (a *App) initUSEquityLead() {
 	if !a.cfg.USEquity.USEquityEnabled() {
 		return
 	}
-	hasTrack := false
+	hasLeadConsumer := false
 	for _, b := range a.books {
-		if _, ok := b.strat.(*strategy.USSessionTrack); ok {
-			hasTrack = true
+		if _, ok := b.strat.(strategy.USLeadReceiver); ok {
+			hasLeadConsumer = true
 			break
 		}
 	}
-	if !hasTrack {
+	if !hasLeadConsumer {
 		return
 	}
 	uc := a.cfg.USEquity
@@ -1516,7 +1516,7 @@ func (a *App) refreshUSEquity(ctx context.Context) {
 		return
 	}
 	for _, b := range a.books {
-		if s, ok := b.strat.(*strategy.USSessionTrack); ok {
+		if s, ok := b.strat.(strategy.USLeadReceiver); ok {
 			s.SetLead(snap)
 		}
 	}

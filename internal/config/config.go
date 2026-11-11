@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.22.0-telegram-notify"
+const Version = "0.23.0-short-term-reversal"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -500,7 +500,7 @@ func (s SignalsConfig) SignalsEnabled() bool {
 type StrategyConfig struct {
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
 	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend |
-	// us_session_track | manual
+	// us_session_track | short_term_reversal | manual
 	Name string `yaml:"name"`
 	// Enabled: nil/true = run; false = keep YAML entry but skip book (preferred over delete).
 	Enabled *bool `yaml:"enabled"`
@@ -549,6 +549,18 @@ type StrategyConfig struct {
 	// SuperTrend
 	SuperTrendPeriod int     `yaml:"supertrend_period"`
 	SuperTrendMult   float64 `yaml:"supertrend_mult"`
+
+	// Short-term reversal / US-open fade (SPY·QQQ lead → crypto paper)
+	OpenWindowMin      int      `yaml:"open_window_min"`
+	FadeUntilMin       int      `yaml:"fade_until_min"`
+	MinFadeAfterMin    int      `yaml:"min_fade_after_min"`
+	ImpulseBPS         float64  `yaml:"impulse_bps"`
+	ReversalFrac       float64  `yaml:"reversal_frac"`
+	PullbackBPS        float64  `yaml:"pullback_bps"`
+	FlowWindow         int      `yaml:"flow_window"`
+	RequireFlowConfirm *bool    `yaml:"require_flow_confirm"`
+	BuyRatioMin        float64  `yaml:"buy_ratio_min"`
+	SupportLookback    int      `yaml:"support_lookback"` // reserved / unused by STR
 
 	// CooldownSec min seconds between fires per symbol (0 → strategy default; <0 disables).
 	CooldownSec int `yaml:"cooldown_sec"`
@@ -748,6 +760,14 @@ func Default() Root {
 				Name: "us_session_track", Qty: "0.001", Leverage: 100,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
+			{
+				// US-open fade (ORR / morning-gap style) → crypto paper; own book.
+				Name: "short_term_reversal", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				OpenWindowMin: 15, FadeUntilMin: 30, MinFadeAfterMin: 5,
+				ImpulseBPS: 18, ReversalFrac: 0.35, PullbackBPS: 8,
+				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
+				CooldownSec: 180, LossCooldownSec: 300,
+			},
 		},
 		Signals:  defaultSignals(),
 		Charts:   defaultCharts(),
@@ -774,8 +794,9 @@ func defaultRegime() RegimeGatingConfig {
 	trendPack := []string{
 		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
 		"range_breakout", "tick_momentum", "us_session_track", "poly_news", "supertrend",
+		"short_term_reversal",
 	}
-	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce"}
+	rangePack := []string{"mean_reversion", "rsi_reversion", "bollinger_bounce", "short_term_reversal"}
 	return RegimeGatingConfig{
 		Enabled:          &on,
 		RefreshSec:       60,

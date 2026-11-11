@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.22.0 telegram-notify (2026-11-11): optional async TG open/close fill alerts (default OFF).
-# Prior 0.21.0 inverse-losers; 0.20.1 entry-loosen-sample; 0.20.0 binance-live.
+# v0.23.0 short-term-reversal (2026-11-11): US-open fade book (ORR / morning-gap style).
+# Prior 0.22.0 telegram-notify; 0.21.0 inverse-losers; 0.20.1 entry-loosen-sample.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -120,6 +120,7 @@ regime:
       - us_session_track
       - poly_news
       - supertrend
+      - short_term_reversal
     trend_down:
       - ma_crossover
       - ema_cross
@@ -130,10 +131,12 @@ regime:
       - us_session_track
       - poly_news
       - supertrend
+      - short_term_reversal
     ranging:
       - mean_reversion
       - rsi_reversion
       - bollinger_bounce
+      - short_term_reversal
     # unknown (warmup): deny all new opens
     unknown: []
 
@@ -267,6 +270,28 @@ strategies:
     max_notional_usdt: 1500
     max_daily_loss_usdt: 30
     one_symbol_open: true
+    cooldown_sec: 180
+    loss_cooldown_sec: 300
+  # Short-term reversal (显示名 Short term reversal): US 09:30 ET open impulse → fade.
+  # Own 500U book. enabled:false → zero opens/closes (no book). Not a global filter.
+  # Caps match tick/us conservatism. Toggle: set enabled: false to fully no-op.
+  - name: short_term_reversal
+    enabled: true
+    qty: "0.001"
+    leverage: 100
+    min_open_move_usdt: 2
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
+    one_symbol_open: true
+    open_window_min: 15
+    fade_until_min: 30
+    min_fade_after_min: 5
+    impulse_bps: 18
+    reversal_frac: 0.35
+    pullback_bps: 8
+    flow_window: 30
+    require_flow_confirm: true
+    buy_ratio_min: 0.52
     cooldown_sec: 180
     loss_cooldown_sec: 300
 
