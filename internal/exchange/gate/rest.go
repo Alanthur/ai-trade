@@ -32,8 +32,9 @@ const (
 	apiPrefix   = "/api/v4"
 )
 
-// REST is a signed Gate.io USDT (or BTC) perpetual futures client.
-// Implements exchange.TradingVenue for live Place/Cancel/Query/Positions/Balances.
+// REST is a signed Gate.io TradingVenue that splits by instrument class:
+//   - BTC/ETH (and other crypto *USDT) → USDT perpetual futures (普通合约)
+//   - US index (SPYUSDT/QQQUSDT/DIAUSDT) → TradFi CFD /tradfi/* (差价合约)
 type REST struct {
 	apiKey     string
 	apiSecret  string
@@ -42,6 +43,7 @@ type REST struct {
 	httpClient *http.Client
 	log        *slog.Logger
 	enabled    bool
+	cfdEnabled bool
 
 	levMu sync.Mutex
 	lev   map[string]int // last set leverage per native contract
@@ -61,11 +63,14 @@ type RESTConfig struct {
 	APISecret  string
 	Settle     string // default "usdt"
 	UseTestnet bool
+	// CFDEnabled gates LIVE TradFi/CFD order paths (default true when nil).
+	// MapSymbol still maps US indices for paper routing when false.
+	CFDEnabled *bool
 	Logger     *slog.Logger
 	HTTPClient *http.Client
 }
 
-// NewREST constructs a Gate futures REST client.
+// NewREST constructs a Gate futures+CFD REST client.
 // Empty key/secret → disabled adapter (Positions/Place return ErrDisabled).
 func NewREST(cfg RESTConfig) (*REST, error) {
 	log := cfg.Logger
@@ -87,12 +92,14 @@ func NewREST(cfg RESTConfig) (*REST, error) {
 	key := strings.TrimSpace(cfg.APIKey)
 	sec := strings.TrimSpace(cfg.APISecret)
 	enabled := key != "" && sec != ""
+	cfdOn := cfg.CFDEnabled == nil || *cfg.CFDEnabled
 	if !enabled {
-		log.Info("gate REST: disabled (empty credentials)")
+		log.Info("gate REST: disabled (empty credentials)", "cfd_enabled", cfdOn)
 	} else {
 		log.Info("gate REST: ready for live trading",
 			"settle", settle,
 			"testnet", cfg.UseTestnet,
+			"cfd_enabled", cfdOn,
 		)
 	}
 	return &REST{
@@ -103,6 +110,7 @@ func NewREST(cfg RESTConfig) (*REST, error) {
 		httpClient: cli,
 		log:        log,
 		enabled:    enabled,
+		cfdEnabled: cfdOn,
 		lev:        make(map[string]int),
 		contracts:  make(map[string]contractInfo),
 	}, nil
@@ -135,8 +143,9 @@ func (r *REST) MapSymbol(canonical exchange.Symbol) (string, error) {
 	return MapSymbol(canonical)
 }
 
-// PlaceMarket submits a MARKET order (price=0 + tif=ioc, one-way mode).
-// Req.Qty is coin amount (Binance-style); converted to Gate contracts via quanto_multiplier.
+// PlaceMarket submits a MARKET order.
+// Crypto perps: price=0 + tif=ioc; Req.Qty is coin amount → contracts via quanto.
+// US index CFD: POST /tradfi/orders (price_type=market); Req.Qty is CFD volume.
 func (r *REST) PlaceMarket(ctx context.Context, req exchange.OrderRequest) (exchange.OrderAck, error) {
 	if err := ctx.Err(); err != nil {
 		return exchange.OrderAck{}, err
@@ -146,6 +155,9 @@ func (r *REST) PlaceMarket(ctx context.Context, req exchange.OrderRequest) (exch
 	}
 	if req.Type != "" && req.Type != exchange.OrderTypeMarket {
 		return exchange.OrderAck{}, fmt.Errorf("gate REST: only market orders supported")
+	}
+	if IsCFDSymbol(req.Symbol) {
+		return r.placeMarketCFD(ctx, req)
 	}
 	native, err := r.MapSymbol(req.Symbol)
 	if err != nil {
@@ -231,6 +243,9 @@ func (r *REST) Cancel(ctx context.Context, symbol exchange.Symbol, orderID strin
 	if r == nil || !r.enabled {
 		return ErrDisabled
 	}
+	if IsCFDSymbol(symbol) {
+		return r.cancelCFD(ctx, orderID)
+	}
 	native, err := r.MapSymbol(symbol)
 	if err != nil {
 		return err
@@ -257,6 +272,9 @@ func (r *REST) QueryOrder(ctx context.Context, symbol exchange.Symbol, orderID s
 	}
 	if r == nil || !r.enabled {
 		return exchange.OrderAck{}, ErrDisabled
+	}
+	if IsCFDSymbol(symbol) {
+		return r.queryCFDOrder(ctx, symbol, orderID)
 	}
 	native, err := r.MapSymbol(symbol)
 	if err != nil {
@@ -301,7 +319,7 @@ func (r *REST) QueryOrder(ctx context.Context, symbol exchange.Symbol, orderID s
 	}, nil
 }
 
-// Positions returns non-zero positions (optionally filtered to canonical symbols).
+// Positions returns non-zero positions (futures + CFD when enabled).
 func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]exchange.Position, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -309,55 +327,80 @@ func (r *REST) Positions(ctx context.Context, symbols ...exchange.Symbol) ([]exc
 	if r == nil || !r.enabled {
 		return nil, ErrDisabled
 	}
-	want := map[string]bool{}
-	for _, s := range symbols {
-		native, err := r.MapSymbol(s)
-		if err != nil {
-			continue
+	wantFutures := map[string]bool{}
+	wantCFD := map[string]bool{}
+	onlyCFD := false
+	onlyFutures := false
+	if len(symbols) > 0 {
+		cfdN, futN := 0, 0
+		for _, s := range symbols {
+			native, err := r.MapSymbol(s)
+			if err != nil {
+				continue
+			}
+			if IsCFDSymbol(s) {
+				wantCFD[native] = true
+				cfdN++
+			} else {
+				wantFutures[native] = true
+				futN++
+			}
 		}
-		want[native] = true
+		onlyCFD = cfdN > 0 && futN == 0
+		onlyFutures = futN > 0 && cfdN == 0
 	}
 
-	raw, status, err := r.doSigned(ctx, http.MethodGet, r.futuresPath("/positions"), "", nil)
-	if err != nil {
-		return nil, err
-	}
-	if status >= 400 {
-		return nil, fmt.Errorf("gate positions: HTTP %d: %s", status, truncate(string(raw), 240))
-	}
-	var rows []gatePosition
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, fmt.Errorf("gate positions decode: %w", err)
-	}
-	out := make([]exchange.Position, 0, len(rows))
-	for _, row := range rows {
-		if row.Size == 0 {
-			continue
-		}
-		native := strings.ToUpper(row.Contract)
-		if len(want) > 0 && !want[native] {
-			continue
-		}
-		info, err := r.contract(ctx, native)
+	var out []exchange.Position
+	if !onlyCFD {
+		raw, status, err := r.doSigned(ctx, http.MethodGet, r.futuresPath("/positions"), "", nil)
 		if err != nil {
 			return nil, err
 		}
-		amt := sizeToCoinQtySigned(row.Size, info)
-		canon := CanonicalSymbol(native)
-		out = append(out, exchange.Position{
-			Symbol:           exchange.Symbol(canon),
-			PositionAmt:      amt,
-			EntryPrice:       row.EntryPrice,
-			MarkPrice:        row.MarkPrice,
-			UnrealizedProfit: row.UnrealisedPnL,
-			Leverage:         row.Leverage,
-			Notional:         row.Value,
-		})
+		if status >= 400 {
+			return nil, fmt.Errorf("gate positions: HTTP %d: %s", status, truncate(string(raw), 240))
+		}
+		var rows []gatePosition
+		if err := json.Unmarshal(raw, &rows); err != nil {
+			return nil, fmt.Errorf("gate positions decode: %w", err)
+		}
+		for _, row := range rows {
+			if row.Size == 0 {
+				continue
+			}
+			native := strings.ToUpper(row.Contract)
+			if len(wantFutures) > 0 && !wantFutures[native] {
+				continue
+			}
+			info, err := r.contract(ctx, native)
+			if err != nil {
+				return nil, err
+			}
+			amt := sizeToCoinQtySigned(row.Size, info)
+			canon := CanonicalSymbol(native)
+			out = append(out, exchange.Position{
+				Symbol:           exchange.Symbol(canon),
+				PositionAmt:      amt,
+				EntryPrice:       row.EntryPrice,
+				MarkPrice:        row.MarkPrice,
+				UnrealizedProfit: row.UnrealisedPnL,
+				Leverage:         row.Leverage,
+				Notional:         row.Value,
+			})
+		}
+	}
+	if !onlyFutures && r.cfdEnabled {
+		cfdPos, err := r.positionsCFD(ctx, wantCFD)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cfdPos...)
 	}
 	return out, nil
 }
 
-// Balances implements exchange.TradingVenue (futures wallet / margin).
+// Balances merges futures wallet with CFD account assets when CFD is enabled.
+// Futures and CFD are separate Gate wallets — summed for a single snapshot;
+// see docs for the dual-account limitation.
 func (r *REST) Balances(ctx context.Context) (exchange.BalanceSnapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return exchange.BalanceSnapshot{}, err
@@ -376,12 +419,22 @@ func (r *REST) Balances(ctx context.Context) (exchange.BalanceSnapshot, error) {
 	if err := json.Unmarshal(raw, &acc); err != nil {
 		return exchange.BalanceSnapshot{}, fmt.Errorf("gate accounts decode: %w", err)
 	}
-	return exchange.BalanceSnapshot{
+	snap := exchange.BalanceSnapshot{
 		TotalWalletBalance: acc.Total,
 		AvailableBalance:   acc.Available,
 		TotalUnrealizedPnL: acc.UnrealisedPnL,
 		TotalMarginBalance: acc.Total,
-	}, nil
+	}
+	if r.cfdEnabled {
+		cfdSnap, err := r.balancesCFD(ctx)
+		if err != nil {
+			// CFD account may be inactive; keep futures and log.
+			r.log.Warn("gate CFD balances skipped", "err", err)
+			return snap, nil
+		}
+		snap = mergeBalanceSnapshots(snap, cfdSnap)
+	}
+	return snap, nil
 }
 
 // PingPublic hits a public endpoint to verify connectivity (no auth).

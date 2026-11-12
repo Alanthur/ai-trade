@@ -155,7 +155,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 ## 启用实盘（多交易所 / 多 venue 并发）
 
-默认 **PAPER**（模拟盘），`exchange.venues: [binance, gate]`（也可只写 legacy `exchange.name`）。订单 fan-out 到「策略 allowlist ∩ 已启用 venues ∩ 支持该符号的 venues」。纸盘仍是**每策略一本共享账本**（只下一次，日志带 venue 标签）。实盘：`TradingVenue`（Binance + Gate USDT 永续）纸盘门控后 fan-out。行情仍用 Binance 公开 WebSocket。
+默认 **PAPER**（模拟盘），`exchange.venues: [binance, gate]`（也可只写 legacy `exchange.name`）。订单 fan-out 到「策略 allowlist ∩ 已启用 venues ∩ 支持该符号的 venues」。纸盘仍是**每策略一本共享账本**（只下一次，日志带 venue 标签）。实盘：`TradingVenue`（Binance；Gate = 加密永续 + 美指 CFD）纸盘门控后 fan-out。行情仍用 Binance 公开 WebSocket。
 
 ### 安全门槛（必须同时满足）
 
@@ -202,7 +202,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 关闭实盘：设 `live_trading_enabled: false` 或清空密钥，或 `mode: paper`，重启后应见 **PAPER**。
 
-实现要点：`MultiBroker`（共享纸盘 + 可选 LIVE fan-out）+ `exchange.TradingVenue`；策略可用 `venues: [binance]` 限定场（如 us_index TradFi）。LIVE 会强制关闭 `paper.auto_reset_on_block`。
+实现要点：`MultiBroker`（共享纸盘 + 可选 LIVE fan-out）+ `exchange.TradingVenue`；us_index 默认 `venues: [binance, gate]`（币安 TradFi + Gate CFD）。LIVE 会强制关闭 `paper.auto_reset_on_block`。
 
 ### 同时启用 Binance + Gate（纸盘 / 路由，不强制 LIVE）
 
@@ -213,10 +213,11 @@ exchange:
   live_trading_enabled: false   # 保持 PAPER
   gate:
     enabled: true               # false → 完全剔除 Gate
+    cfd_enabled: true           # 美指走 Gate CFD（BTC/ETH 仍永续）
     # api keys 空 + 无 GATE_* env → 仅 PAPER 路由/映射
 ```
 
-us_index 策略请加 `venues: [binance]`（SPYUSDT/QQQUSDT 仅币安 TradFi；Gate `MapSymbol` 也会拒绝）。
+Gate 产品分流：`BTCUSDT`/`ETHUSDT` → 普通合约（`BTC_USDT`）；`SPYUSDT`→`US500`、`QQQUSDT`→`NAS100`、`DIAUSDT`→`US30`（CFD）。us_index 策略可同时列 `venues: [binance, gate]`，fan-out 仅在该场支持该符号时发生。
 
 ### 打开 Gate.io LIVE
 
@@ -225,7 +226,7 @@ us_index 策略请加 `venues: [binance]`（SPYUSDT/QQQUSDT 仅币安 TradFi；G
 [System.Environment]::SetEnvironmentVariable("GATE_API_SECRET", "YOUR_SECRET", "User")
 ```
 
-YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`live_trading_enabled: true`（建议先 `use_testnet: true`）。重启后期望 `LIVE` 且 live venues 含 `gate`。无密钥时即使 latch 打开也不会把本机翻成 Gate LIVE。
+YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`cfd_enabled: true`（美指），`live_trading_enabled: true`（建议先 `use_testnet: true`）。重启后期望 `LIVE` 且 live venues 含 `gate`。无密钥时即使 latch 打开也不会把本机翻成 Gate LIVE。
 
 ## 配置键（`configs/default.yaml`）
 
@@ -234,14 +235,15 @@ YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`live_trad
 | `market.id` | `binance_usdm_mainnet_public` | 主网公开只读行情 |
 | `exchange.venues` | `[binance, gate]` | 并发 venues；订单 fan-out |
 | `exchange.name` | `binance` | legacy 单选（`venues` 空时当作单元素列表） |
-| `strategies[].venues` | 空=全开 | 策略级 venue allowlist（如 us_index → `[binance]`） |
+| `strategies[].venues` | 空=全开 | 策略级 venue allowlist（us_index → `[binance, gate]`） |
 | `exchange.mode` | `auto` | `auto`\|`paper`\|`live`；空密钥 → PAPER |
 | `exchange.live_trading_enabled` | `false` | LIVE 硬开关；仅有密钥不够 |
 | `exchange.binance.enabled` | `true` | `false` → 从 EnabledVenues 剔除 |
 | `exchange.binance.api_key` / `api_secret` | 空 | 后备；优先 env `BINANCE_API_KEY` / `BINANCE_API_SECRET` |
 | `exchange.binance.use_testnet` | `false` | 期货测试网 REST |
 | `exchange.gate.enabled` | `true` | `false` → 从 EnabledVenues 剔除 |
-| `exchange.gate.*` | 空 / `GATE_API_*` | Gate USDT 永续凭证与 settle（默认 usdt） |
+| `exchange.gate.cfd_enabled` | `true` | 美指 Gate CFD LIVE；BTC/ETH 仍永续 |
+| `exchange.gate.*` | 空 / `GATE_API_*` | Gate 凭证与 futures settle（默认 usdt） |
 | `symbols` | `BTCUSDT`, `ETHUSDT` | 一期永续交易对 |
 | `paper.initial_equity_usdt` | `500` | **每个**策略纸账户初始资金 |
 | `paper.max_leverage` | `100` | 杠杆上限（风控仍强制总回撤） |
@@ -372,7 +374,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 cmd/aitrade                  # ★ 唯一常驻入口
 cmd/ingest|paper|viewer|review   # 调试薄工具
 internal/daemon              # 进程编排：行情 + 多策略 + 信号 + 执行(纸/实) + 00:01 调度
-internal/exchange            # TradingVenue；binance WS+REST；gate USDT 永续 LIVE；usstock 占位
+internal/exchange            # TradingVenue；binance WS+REST；gate 永续+CFD LIVE；usstock 占位
 internal/broker              # PaperBroker / LiveBroker + 多交易所 factory
 internal/market              # Cache + JSON FileStore + 1m→5m BarAggregator
 internal/charts              # 纯 Go 蜡烛图 PNG（无 Chrome）
@@ -407,7 +409,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] Regime 门控 + 阈值/冷却 + 非对称出场 + 公开 funding 过滤（0.11；**不保证盈利**）
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 - [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
-- [x] 多交易所 Broker（venues + Gate USDT 永续 LIVE；共享纸盘；0.30.0）
+- [x] 多交易所 Broker（venues + Gate 永续/CFD LIVE；共享纸盘；0.31.0）
 - [x] 多 venue 并发路由（`exchange.venues` fan-out + 策略 `venues` allowlist；0.29.0）
 - [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
 - [x] `short_term_reversal` 美股开盘反转独立账本（ORR/晨间缺口风格；成交意愿仅确认；0.23.0）

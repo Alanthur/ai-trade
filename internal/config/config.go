@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.30.0-gate-live"
+const Version = "0.31.0-gate-cfd"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -164,7 +164,8 @@ func (b BinanceKeysConfig) IsEnabled() bool {
 	return b.Enabled == nil || *b.Enabled
 }
 
-// GateKeysConfig holds optional YAML keys (prefer env) for Gate.io USDT futures.
+// GateKeysConfig holds optional YAML keys (prefer env) for Gate.io.
+// Crypto BTC/ETH use USDT perpetual futures; US index uses TradFi CFD when CFDEnabled.
 type GateKeysConfig struct {
 	// Enabled filters this venue out of EnabledVenues when explicitly false.
 	// nil / omitted → true. LIVE still needs keys + live_trading_enabled.
@@ -173,10 +174,19 @@ type GateKeysConfig struct {
 	APISecret    string `yaml:"api_secret"`
 	APIKeyEnv    string `yaml:"api_key_env"`    // default GATE_API_KEY
 	APISecretEnv string `yaml:"api_secret_env"` // default GATE_API_SECRET
-	// Settle is futures settle currency (default usdt).
+	// Settle is futures settle currency (default usdt) for crypto perps.
 	Settle string `yaml:"settle"`
 	// UseTestnet forces Gate futures testnet REST hosts when true.
 	UseTestnet bool `yaml:"use_testnet"`
+	// CFDEnabled gates LIVE Gate TradFi/CFD paths for US indices (default true).
+	// MapSymbol still maps SPYUSDT→US500 etc. for paper routing when false;
+	// LIVE PlaceMarket on CFD symbols errors if explicitly false.
+	CFDEnabled *bool `yaml:"cfd_enabled"`
+}
+
+// CFDOn reports whether Gate CFD LIVE paths are enabled (default true).
+func (g GateKeysConfig) CFDOn() bool {
+	return g.CFDEnabled == nil || *g.CFDEnabled
 }
 
 // IsEnabled reports whether this venue may participate (default true).
@@ -728,7 +738,7 @@ type StrategyConfig struct {
 	SymbolSet string `yaml:"symbol_set"`
 
 	// Venues optionally scopes this strategy to a subset of exchange.venues
-	// (e.g. [binance] for SPYUSDT/QQQUSDT TradFi). Empty = all configured venues
+	// (e.g. [binance, gate] for us_index TradFi+CFD). Empty = all configured venues
 	// that MapSymbol/support the symbol.
 	Venues []string `yaml:"venues"`
 	// Exchange is a singular legacy/alias for a one-element venues allowlist
@@ -940,7 +950,7 @@ func Default() Root {
 				// US-open fade (ORR / morning-gap style) → Binance US index TradFi paper; own book.
 				Name: "short_term_reversal", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
+				Venues:    []string{"binance", "gate"}, // Binance TradFi + Gate CFD
 				OpenWindowMin: 15, FadeUntilMin: 30, MinFadeAfterMin: 5,
 				ImpulseBPS: 18, ReversalFrac: 0.35, PullbackBPS: 8,
 				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
@@ -950,7 +960,7 @@ func Default() Root {
 				// Prior ET-day large-move → next-day / weekend fade on us_index; own book.
 				Name: "overnight_fade", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
+				Venues:    []string{"binance", "gate"}, // Binance TradFi + Gate CFD
 				LargeMoveBPS: 200, LeadMoveBPS: 200,
 				LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
 				EntryStartMin: 0, EntryEndMin: 90,
@@ -965,7 +975,7 @@ func Default() Root {
 				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) on us_index — own book.
 				Name: "macro_event_scalp", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
+				Venues:    []string{"binance", "gate"}, // Binance TradFi + Gate CFD
 				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
 				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
 				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),

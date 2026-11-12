@@ -8,10 +8,13 @@ import (
 	"ai-trade/internal/exchange/gate"
 )
 
-// binanceOnlySymbols are contracts that exist on Binance USDT-M TradFi but not Gate.
-var binanceOnlySymbols = map[string]struct{}{
-	"SPYUSDT": {},
-	"QQQUSDT": {},
+// binanceUnsupported are symbols Gate CFD can trade but Binance USDT-M TradFi cannot.
+// Dow / DIA has no equity TradFi perpetual on Binance (DIAUSDT is the Dia crypto token).
+var binanceUnsupported = map[string]struct{}{
+	"DIAUSDT": {},
+	"DIA":     {},
+	"US30":    {},
+	"US30USDT": {},
 }
 
 // MapSymbolFor returns the venue-native contract id without needing live credentials.
@@ -23,12 +26,11 @@ func MapSymbolFor(venue string, canonical exchange.Symbol) (string, error) {
 		if s == "" {
 			return "", fmt.Errorf("binance: empty symbol")
 		}
+		if _, no := binanceUnsupported[s]; no {
+			return "", fmt.Errorf("binance: %s has no USDT-M TradFi listing (use Gate CFD)", s)
+		}
 		return s, nil
 	case NameGate:
-		s := strings.ToUpper(strings.TrimSpace(string(canonical)))
-		if _, only := binanceOnlySymbols[s]; only {
-			return "", fmt.Errorf("gate: %s is Binance TradFi-only (not listed on Gate)", s)
-		}
 		return gate.MapSymbol(canonical)
 	default:
 		return "", fmt.Errorf("broker: unknown venue %q for MapSymbol", venue)

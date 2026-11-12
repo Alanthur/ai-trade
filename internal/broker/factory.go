@@ -49,6 +49,7 @@ func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 			APISecret:  creds.APISecret,
 			Settle:     in.Exchange.Gate.Settle,
 			UseTestnet: in.Exchange.Gate.UseTestnet,
+			CFDEnabled: in.Exchange.Gate.CFDEnabled,
 			Logger:     log,
 		})
 		if err != nil {

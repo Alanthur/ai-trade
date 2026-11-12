@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.29.0 multi-venue (2026-11-12): concurrent venues fan-out + per-strategy venue allowlist.
-# Prior: 0.28.0 multi-exchange (binance + gate scaffold); 0.27.1 binance-us-index.
+# v0.31.0 gate-cfd (2026-11-12): Gate US index via CFD (US500/NAS100/US30); BTC/ETH futures.
+# Prior: 0.30.0 gate-live; 0.29.0 multi-venue; 0.28.0 multi-exchange.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -20,10 +20,10 @@ symbol_sets:
     - BTCUSDT
     - ETHUSDT
   us_index:
-    # Binance USDT-M TRADIFI_PERPETUAL EQUITY (fapi exchangeInfo, verified 2026-11-11).
-    # 纳指+标普 only — Dow/DIA TradFi absent; IWM (Russell) intentionally omitted.
-    - SPYUSDT   # S&P 500 via SPY ETF
-    - QQQUSDT   # Nasdaq-100 via QQQ ETF
+    # Canonical project ids. Binance = TradFi perps; Gate = CFD indices (US500/NAS100).
+    # Dow DIAUSDT→Gate US30 is mapped but omitted here (no Binance TradFi + no WS marks).
+    - SPYUSDT   # S&P 500 — Binance SPY TradFi / Gate CFD US500
+    - QQQUSDT   # Nasdaq-100 — Binance QQQ TradFi / Gate CFD NAS100
 
 # Execution venues: multi-select concurrent adapters (fan-out Place on all that support the symbol).
 # venues preferred; legacy name alone still works as a one-element list.
@@ -46,7 +46,8 @@ exchange:
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
     use_testnet: false
-  # Gate.io USDT perpetual — LIVE when enabled + GATE_* env + live_trading_enabled.
+  # Gate.io: BTC/ETH = USDT perpetual futures; US index = TradFi CFD (差价合约).
+  # LIVE when enabled + GATE_* env + live_trading_enabled (does not force LIVE).
   # Keep enabled:true + empty keys to participate in PAPER multi-venue routing only.
   gate:
     enabled: true            # false → drop from venues even if listed above
@@ -54,7 +55,8 @@ exchange:
     api_secret: ""
     api_key_env: GATE_API_KEY
     api_secret_env: GATE_API_SECRET
-    settle: usdt
+    settle: usdt             # futures settle for crypto perps
+    cfd_enabled: true        # US index CFD LIVE path (MapSymbol still maps when false)
     use_testnet: false
 
 # Cross-cutting execution toggles (paper/live shared semantics).
@@ -328,7 +330,7 @@ strategies:
   - name: short_term_reversal
     enabled: true
     symbol_set: us_index
-    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
+    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -353,7 +355,7 @@ strategies:
   - name: overnight_fade
     enabled: true
     symbol_set: us_index
-    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
+    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -388,7 +390,7 @@ strategies:
   - name: macro_event_scalp
     enabled: true
     symbol_set: us_index
-    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
+    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
