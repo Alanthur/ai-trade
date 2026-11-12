@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.32.0-us-index-three"
+const Version = "0.33.0-loss-cap-dual-guard"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -721,6 +721,12 @@ type StrategyConfig struct {
 	MaxNotionalUSDT *float64 `yaml:"max_notional_usdt"`
 	// MaxDailyLossUSDT overrides paper.max_daily_loss_usdt for this strategy (nil = inherit).
 	MaxDailyLossUSDT *float64 `yaml:"max_daily_loss_usdt"`
+	// StopLossBPS overrides paper.stop_loss_bps for this strategy (nil = inherit).
+	// Applied before invert mirror (invert swaps with TakeProfitBPS).
+	StopLossBPS *float64 `yaml:"stop_loss_bps"`
+	// TakeProfitBPS overrides paper.take_profit_bps for this strategy (nil = inherit).
+	// Applied before invert mirror — e.g. take_profit_bps:60 + invert → stop_loss=60.
+	TakeProfitBPS *float64 `yaml:"take_profit_bps"`
 	// OneSymbolOpen: when true, reject a new open if this book already holds any other symbol.
 	// Used by us_session_track to block BTC+ETH same-window stacks (nil/false = off).
 	OneSymbolOpen *bool `yaml:"one_symbol_open"`
@@ -822,6 +828,22 @@ func (s StrategyConfig) MaxDailyLossFloor(paper PaperConfig) float64 {
 		return *s.MaxDailyLossUSDT
 	}
 	return paper.MaxDailyLossFloor()
+}
+
+// StopLossBPSFloor returns this strategy's stop-loss bps, falling back to paper when unset.
+func (s StrategyConfig) StopLossBPSFloor(paper PaperConfig) float64 {
+	if s.StopLossBPS != nil {
+		return *s.StopLossBPS
+	}
+	return paper.StopLossBPSFloor()
+}
+
+// TakeProfitBPSFloor returns this strategy's take-profit bps, falling back to paper when unset.
+func (s StrategyConfig) TakeProfitBPSFloor(paper PaperConfig) float64 {
+	if s.TakeProfitBPS != nil {
+		return *s.TakeProfitBPS
+	}
+	return paper.TakeProfitBPSFloor()
 }
 
 // AutoTradeEnabled returns whether auto paper trading is on (default true).

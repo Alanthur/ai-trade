@@ -422,6 +422,25 @@ func TestMirrorExitThresholds(t *testing.T) {
 	}
 }
 
+func TestStrategyExitBPSFloorAndMirror(t *testing.T) {
+	paper := PaperConfig{
+		StopLossBPS:   float64Ptr(40),
+		TakeProfitBPS: float64Ptr(80),
+	}
+	mean := StrategyConfig{TakeProfitBPS: float64Ptr(60)}
+	if mean.StopLossBPSFloor(paper) != 40 || mean.TakeProfitBPSFloor(paper) != 60 {
+		t.Fatalf("mean floors sl=%v tp=%v", mean.StopLossBPSFloor(paper), mean.TakeProfitBPSFloor(paper))
+	}
+	sl, tp := MirrorExitThresholds(mean.StopLossBPSFloor(paper), mean.TakeProfitBPSFloor(paper))
+	if sl != 60 || tp != 40 {
+		t.Fatalf("mean invert mirror got sl=%v tp=%v want 60/40", sl, tp)
+	}
+	macd := StrategyConfig{}
+	if macd.StopLossBPSFloor(paper) != 40 || macd.TakeProfitBPSFloor(paper) != 80 {
+		t.Fatalf("macd inherit sl=%v tp=%v", macd.StopLossBPSFloor(paper), macd.TakeProfitBPSFloor(paper))
+	}
+}
+
 func TestInvertSignalsConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.yaml")

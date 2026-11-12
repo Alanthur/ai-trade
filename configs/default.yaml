@@ -1,7 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.32.0 us-index-three (2026-11-12): us_index=SPY+QQQ+DIA; Gate CFD marks for DIA; indicators on all.
-# Prior: 0.31.0 gate-cfd; 0.30.0 gate-live; 0.29.0 multi-venue.
+# v0.33.0 loss-cap-dual-guard (2026-11-13): mean/macd strategy caps; mean invert SL 80→60;
+#   dual-instance pidfile guard. Still PAPER (live_trading_enabled=false). No profit claim.
+# Prior: 0.32.0 us-index-three; 0.31.0 gate-cfd; 0.30.0 gate-live; 0.29.0 multi-venue.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -230,6 +231,11 @@ strategies:
     min_open_move_usdt: 8
     # 11/10 loss leader (against-soft multi-SL) → contrarian invert.
     invert_signals: true
+    # 11/13 loss-cap: align tick style (was inheriting global 6000/80; fills ~2200–2650).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
+    # Pre-mirror TP 60 → invert SL 60 (was mirrored 80). Keep invert on for contrast.
+    take_profit_bps: 60
     mark_window: 45
     reversion_bps: 30
     cooldown_sec: 180
@@ -291,6 +297,9 @@ strategies:
     min_open_move_usdt: 5
     # 11/10 worst single SL (−26.49) → contrarian invert.
     invert_signals: true
+    # 11/13 loss-cap: mid of 2000–3000 / 30–40 before first fills (still 0 fill as of 11/12).
+    max_notional_usdt: 2500
+    max_daily_loss_usdt: 35
     macd_fast: 12
     macd_slow: 26
     macd_signal: 9

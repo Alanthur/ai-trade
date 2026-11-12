@@ -37,6 +37,15 @@ func main() {
 	cfgPath := resolvePath(*configPath)
 	cfg := config.LoadOrDefault(cfgPath)
 
+	// Single-instance guard: refuse a second -config daemon (pidfile under data/).
+	// start-aitrade.ps1 stops old processes first; this catches script-bypass direct starts.
+	daemonLock, lockErr := daemon.AcquireDaemonLock("data", cfgPath)
+	if lockErr != nil {
+		fmt.Fprintf(os.Stderr, "daemon lock: %v\n", lockErr)
+		os.Exit(1)
+	}
+	defer daemonLock.Release()
+
 	loc, locErr := summary.ResolveLocation(cfg.Timezone.DayCut)
 	if locErr != nil {
 		fmt.Fprintf(os.Stderr, "timezone: %v\n", locErr)
@@ -58,6 +67,7 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 	log.Info("daily log ready", "path", daily.Path(), "retain_days", logging.DefaultRetainDays, "tz", loc.String())
+	log.Info("daemon lock acquired", "path", "data/aitrade.daemon.lock", "pid", os.Getpid(), "version", config.Version)
 
 	opts := daemon.Options{
 		Config:         cfg,

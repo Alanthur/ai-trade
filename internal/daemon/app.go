@@ -249,8 +249,8 @@ func New(opts Options) (*App, error) {
 			return nil, fmt.Errorf("paper store %s: %w", id, err)
 		}
 		invert := sc.InvertSignalsEnabled(cfg.Execution)
-		bookSLBPS := cfg.Paper.StopLossBPSFloor()
-		bookTPBPS := cfg.Paper.TakeProfitBPSFloor()
+		bookSLBPS := sc.StopLossBPSFloor(cfg.Paper)
+		bookTPBPS := sc.TakeProfitBPSFloor(cfg.Paper)
 		bookSLAbs := cfg.Paper.StopLossFloor()
 		bookTPAbs := cfg.Paper.TakeProfitFloor()
 		if invert {
