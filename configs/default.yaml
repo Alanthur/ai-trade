@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.31.0 gate-cfd (2026-11-12): Gate US index via CFD (US500/NAS100/US30); BTC/ETH futures.
-# Prior: 0.30.0 gate-live; 0.29.0 multi-venue; 0.28.0 multi-exchange.
+# v0.32.0 us-index-three (2026-11-12): us_index=SPY+QQQ+DIA; Gate CFD marks for DIA; indicators on all.
+# Prior: 0.31.0 gate-cfd; 0.30.0 gate-live; 0.29.0 multi-venue.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -13,6 +13,7 @@ symbols:
   - ETHUSDT
   - SPYUSDT
   - QQQUSDT
+  - DIAUSDT
 
 # Named sets referenced by strategies.symbol_set (explicit strategies.symbols wins).
 symbol_sets:
@@ -20,10 +21,18 @@ symbol_sets:
     - BTCUSDT
     - ETHUSDT
   us_index:
-    # Canonical project ids. Binance = TradFi perps; Gate = CFD indices (US500/NAS100).
-    # Dow DIAUSDT→Gate US30 is mapped but omitted here (no Binance TradFi + no WS marks).
+    # Canonical project ids. Binance TradFi: SPY/QQQ; Gate CFD: US500/NAS100/US30.
+    # DIA marks come from Gate public CFD ticker poll (Binance has no equity Dow TradFi).
     - SPYUSDT   # S&P 500 — Binance SPY TradFi / Gate CFD US500
     - QQQUSDT   # Nasdaq-100 — Binance QQQ TradFi / Gate CFD NAS100
+    - DIAUSDT   # Dow 30 — Gate CFD US30 only
+  # crypto ∪ us_index — indicator strategies trade both via config (no name clone).
+  all:
+    - BTCUSDT
+    - ETHUSDT
+    - SPYUSDT
+    - QQQUSDT
+    - DIAUSDT
 
 # Execution venues: multi-select concurrent adapters (fan-out Place on all that support the symbol).
 # venues preferred; legacy name alone still works as a one-element list.
@@ -187,15 +196,19 @@ regime:
 # min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
 #   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
 strategies:
+  # symbol_set: all = crypto ∪ us_index so indicators trade SPY/QQQ/DIA (+BTC/ETH) via config.
+  # venues binance+gate: Dow fan-out Gate-only; SPY/QQQ both; crypto both futures.
   - name: ma_crossover
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -210,7 +223,8 @@ strategies:
     cooldown_sec: 150
     loss_cooldown_sec: 300
   - name: mean_reversion
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -223,7 +237,8 @@ strategies:
   # 11/11: re-enabled (was off since 11/02 decorrelate vs donchian). Normal direction.
   - name: range_breakout
     enabled: true
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -234,6 +249,7 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 300
   - name: poly_news
+    # Crypto-news steered — stay crypto (not US index orders).
     symbol_set: crypto
     qty: "0.001"
     leverage: 100
@@ -242,7 +258,8 @@ strategies:
   # Winner / ranging-gated — keep normal direction (no invert).
   - name: rsi_reversion
     enabled: true
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -254,7 +271,8 @@ strategies:
     cooldown_sec: 300
     loss_cooldown_sec: 600
   - name: ema_cross
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -266,7 +284,8 @@ strategies:
     cooldown_sec: 120
     loss_cooldown_sec: 180
   - name: macd_cross
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -279,7 +298,8 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 300
   - name: donchian_breakout
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -291,7 +311,8 @@ strategies:
     loss_cooldown_sec: 300
   - name: bollinger_bounce
     enabled: true
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
@@ -302,7 +323,8 @@ strategies:
     loss_cooldown_sec: 240
   - name: supertrend
     enabled: true
-    symbol_set: crypto
+    symbol_set: all
+    venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
@@ -310,7 +332,7 @@ strategies:
     supertrend_mult: 3
     cooldown_sec: 120
     loss_cooldown_sec: 180
-  # US regular session (America/New_York 09:30–16:00, DST-aware) SPY/QQQ lead → BTC/ETH paper.
+  # US regular session (America/New_York 09:30–16:00, DST-aware) SPY/QQQ/DIA lead → BTC/ETH paper.
   # Idle outside RTH. Own 500U book. 11/10 winner (+19.37) — keep normal (no invert).
   # Keep enabled; one_symbol_open + tighter notional/day-loss (do not disable unless mutex fails).
   - name: us_session_track
@@ -457,7 +479,7 @@ charts:
 us_equity:
   enabled: true
   provider: yahoo
-  symbols: [SPY, QQQ]
+  symbols: [SPY, QQQ, DIA]
   lookback_min: 15
   # 11/04 raised 12→18; 11/06 loosen 18→14; 11/10 sample-gather 14→12.
   return_bps: 12

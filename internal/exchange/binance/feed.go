@@ -349,7 +349,8 @@ var _ exchange.MarketDataFeed = (*Feed)(nil)
 
 // DefaultSpecs returns Phase-1 USDT-M instrument stubs (crypto + US equity TradFi).
 // Index specs match Binance fapi LOT_SIZE for SPY/QQQ TradFi perpetuals (step 0.01).
-// IWMUSDT stub kept for optional manual use; default us_index is SPY+QQQ only.
+// DIAUSDT is Gate CFD only (no Binance equity Dow); stub kept for paper qty/precision.
+// IWMUSDT stub kept for optional manual use; default us_index is SPY+QQQ+DIA.
 func DefaultSpecs() map[exchange.Symbol]exchange.InstrumentSpec {
 	return map[exchange.Symbol]exchange.InstrumentSpec{
 		"BTCUSDT": {
@@ -390,6 +391,16 @@ func DefaultSpecs() map[exchange.Symbol]exchange.InstrumentSpec {
 			QtyStepSize:    "0.01",
 			QtyPrecision:   2,
 			PricePrecision: 5,
+			MaxLeverage:    20,
+		},
+		"DIAUSDT": {
+			Symbol:         "DIAUSDT",
+			AssetClass:     exchange.AssetClassUSEquity,
+			QuoteCurrency:  "USDT",
+			PriceTickSize:  "0.01",
+			QtyStepSize:    "0.01",
+			QtyPrecision:   2,
+			PricePrecision: 2,
 			MaxLeverage:    20,
 		},
 		"IWMUSDT": {

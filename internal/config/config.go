@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.31.0-gate-cfd"
+const Version = "0.32.0-us-index-three"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -733,8 +733,9 @@ type StrategyConfig struct {
 
 	// Symbols is an explicit tradeable allowlist for this book (wins over symbol_set).
 	Symbols []string `yaml:"symbols"`
-	// SymbolSet names a root.symbol_sets entry (crypto | us_index). Empty → name default:
+	// SymbolSet names a root.symbol_sets entry (crypto | us_index | all). Empty → name default:
 	// overnight_fade / short_term_reversal / macro_event_scalp → us_index; else crypto.
+	// Use "all" (crypto∪us_index) so indicator strategies can trade US indices via config.
 	SymbolSet string `yaml:"symbol_set"`
 
 	// Venues optionally scopes this strategy to a subset of exchange.venues
@@ -836,7 +837,7 @@ func Default() Root {
 	auto := true
 	return Root{
 		Market:     MarketConfig{ID: "binance_usdm_mainnet_public"},
-		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT"},
+		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "DIAUSDT"},
 		SymbolSets: BuiltinSymbolSets(),
 		Exchange:   defaultExchange(),
 		Paper: PaperConfig{
@@ -885,65 +886,79 @@ func Default() Root {
 		},
 		Strategies: []StrategyConfig{
 			{
+				// symbol_set all = crypto ∪ us_index (SPY/QQQ/DIA) via config, not clone.
 				Name: "ma_crossover", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				FastPeriod: 8, SlowPeriod: 34,
 			},
 			{
 				// 11/10 autopsy loss leader → invert (contrarian) for PAPER sample.
 				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				InvertSignals: boolPtr(true),
 				TickWindow: 28, MomentumBPS: 20, CooldownSec: 150, LossCooldownSec: 300,
 			},
 			{
 				// 11/10 autopsy loss leader → invert.
 				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				InvertSignals: boolPtr(true),
 				MarkWindow: 45, ReversionBPS: 30, CooldownSec: 180, LossCooldownSec: 360,
 			},
 			{
 				// Re-enabled 11/11 (was config-disabled to decorrelate vs donchian).
 				Name: "range_breakout", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				RangeBars: 20, BreakoutBPS: 14, CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
+				// Crypto-news steered — stay on crypto book (not US index).
 				Name: "poly_news", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetCrypto,
 			},
 			// Quant pack: full six enabled (rsi/ema/macd/donch + bollinger + supertrend).
 			{
 				// Winner / ranging gate — keep normal direction (no invert).
 				Name: "rsi_reversion", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				RSIPeriod: 14, RSIOversold: 25, RSIOverbought: 75,
 				UseSlowMAFilter: true, SlowMAPeriod: 50,
 				CooldownSec: 300, LossCooldownSec: 600,
 			},
 			{
 				Name: "ema_cross", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				FastPeriod: 12, SlowPeriod: 26, CooldownSec: 120, LossCooldownSec: 180,
 			},
 			{
 				// 11/10 autopsy worst single leg → invert.
 				Name: "macd_cross", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				InvertSignals: boolPtr(true),
 				MACDFast: 12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				Name: "donchian_breakout", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				DonchianPeriod: 20, BreakoutBPS: 12, CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				Name: "bollinger_bounce", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				BollPeriod: 20, BollStdDev: 2, MinBandwidth: 0.006,
 				CooldownSec: 120, LossCooldownSec: 240,
 			},
 			{
 				Name: "supertrend", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
+				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				SuperTrendPeriod: 10, SuperTrendMult: 3,
 				CooldownSec: 120, LossCooldownSec: 180,
 			},
 			{
-				// 11/10 winner — keep normal direction (no invert).
+				// 11/10 winner — US lead → crypto paper; stay crypto (not index orders).
 				Name: "us_session_track", Qty: "0.001", Leverage: 100,
+				SymbolSet: SymbolSetCrypto,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
@@ -1046,7 +1061,7 @@ func defaultUSEquity() USEquityConfig {
 	return USEquityConfig{
 		Enabled:     &on,
 		Provider:    "yahoo",
-		Symbols:     []string{"SPY", "QQQ"},
+		Symbols:     []string{"SPY", "QQQ", "DIA"},
 		LookbackMin: 15,
 		// 11/04 tighten 12→18; 11/06 loosen 18→14; 11/10 sample-gather 14→12.
 		ReturnBPS:   12,

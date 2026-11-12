@@ -410,6 +410,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 - [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
 - [x] 多交易所 Broker（venues + Gate 永续/CFD LIVE；共享纸盘；0.31.0）
+- [x] 美指三指数纸盘（SPY/QQQ/DIA；DIA=Gate CFD marks；指标策略 `symbol_set: all`；0.32.0）
 - [x] 多 venue 并发路由（`exchange.venues` fan-out + 策略 `venues` allowlist；0.29.0）
 - [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
 - [x] `short_term_reversal` 美股开盘反转独立账本（ORR/晨间缺口风格；成交意愿仅确认；0.23.0）

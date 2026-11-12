@@ -8,6 +8,9 @@
 //	SPYUSDT → US500, QQQUSDT → NAS100, DIAUSDT → US30
 //	BTCUSDT → BTC_USDT, ETHUSDT → ETH_USDT
 //
+// CFDFeed polls public /tradfi/symbols/{code}/tickers so DIAUSDT has marks for
+// paper MTM (Binance has no equity Dow TradFi).
+//
 // Enable path:
 //  1. Keep or add gate in exchange.venues (and exchange.gate.enabled: true)
 //  2. Optional: exchange.gate.cfd_enabled: true (default) for US-index LIVE CFD

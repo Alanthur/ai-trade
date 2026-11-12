@@ -8,6 +8,8 @@ import (
 const (
 	SymbolSetCrypto  = "crypto"
 	SymbolSetUSIndex = "us_index"
+	// SymbolSetAll is crypto ∪ us_index for indicator strategies that trade both.
+	SymbolSetAll = "all"
 )
 
 // BuiltinSymbolSets returns the Phase-1 named tradeable sets.
@@ -15,21 +17,21 @@ const (
 // us_index canonical symbols (shared across venues):
 //   - SPYUSDT  — S&P 500 proxy (Binance TradFi SPY; Gate CFD → US500)
 //   - QQQUSDT  — Nasdaq-100 proxy (Binance TradFi QQQ; Gate CFD → NAS100)
+//   - DIAUSDT  — Dow Jones 30 (Gate CFD → US30 only; Binance has no equity DIA TradFi)
 //
-// Dow (DIAUSDT → Gate CFD US30) is mapped in the Gate adapter but omitted from the
-// default set: Binance has no equity DIA TradFi perp (DIAUSDT is the Dia crypto token),
-// and market marks still come from Binance public WS. Add DIAUSDT explicitly when a
-// Dow mark feed exists. Russell 2000 (IWM) stays out of scope.
+// Marks: SPY/QQQ from Binance public WS; DIA from Gate public CFD ticker poll.
+// Russell 2000 (IWM) stays out of scope.
+//
+// SymbolSetAll = crypto ∪ us_index — config path for indicator strategies that should
+// trade both books' markets without cloning strategy names.
 func BuiltinSymbolSets() map[string][]string {
+	crypto := []string{"BTCUSDT", "ETHUSDT"}
+	usIndex := []string{"SPYUSDT", "QQQUSDT", "DIAUSDT"}
+	all := append(append([]string(nil), crypto...), usIndex...)
 	return map[string][]string{
-		SymbolSetCrypto: {
-			"BTCUSDT",
-			"ETHUSDT",
-		},
-		SymbolSetUSIndex: {
-			"SPYUSDT",
-			"QQQUSDT",
-		},
+		SymbolSetCrypto:  crypto,
+		SymbolSetUSIndex: usIndex,
+		SymbolSetAll:     all,
 	}
 }
 

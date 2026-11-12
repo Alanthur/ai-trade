@@ -18,6 +18,7 @@ import (
 	"ai-trade/internal/console"
 	"ai-trade/internal/exchange"
 	"ai-trade/internal/exchange/binance"
+	"ai-trade/internal/exchange/gate"
 	"ai-trade/internal/exchange/usstock"
 	"ai-trade/internal/market"
 	"ai-trade/internal/notify"
@@ -103,12 +104,13 @@ type App struct {
 	opts   Options
 	log    *slog.Logger
 	cfg    config.Root
-	feed   *binance.Feed
-	cache  *market.Cache
-	quotes *market.FileStore
-	books  []*book
-	pool   *risk.PoolGuard
-	loc    *time.Location
+	feed    *binance.Feed
+	cfdFeed *gate.CFDFeed // DIAUSDT (Dow) marks via Gate public CFD ticker
+	cache   *market.Cache
+	quotes  *market.FileStore
+	books   []*book
+	pool    *risk.PoolGuard
+	loc     *time.Location
 
 	// Execution mode (paper default). Live uses shared TradingVenue(s) + per-book mirror.
 	execMode    broker.Mode
@@ -143,7 +145,7 @@ type App struct {
 	fundingMu  sync.Mutex
 	funding    map[exchange.Symbol]float64 // signed last funding rate
 
-	// US equity RTH lead (Yahoo SPY/QQQ) → us_session_track / short_term_reversal / overnight_fade.
+	// US equity RTH lead (Yahoo SPY/QQQ/DIA) → us_session_track / short_term_reversal / overnight_fade.
 	usLead *usstock.LeadPoller
 
 	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.
@@ -363,12 +365,14 @@ func New(opts Options) (*App, error) {
 	pool.RecalibratePeak()
 
 	feed := binance.NewFeed(binance.Config{Market: cfg.Market.ID, Logger: log})
+	cfdFeed := gate.NewCFDFeed(gate.CFDFeedConfig{Interval: 2 * time.Second})
 
 	app := &App{
 		opts:            opts,
 		log:             log,
 		cfg:             cfg,
 		feed:            feed,
+		cfdFeed:         cfdFeed,
 		cache:           cache,
 		quotes:          market.NewFileStore(resolvePath(cfg.Daemon.QuotesPath)),
 		books:           books,
@@ -537,6 +541,14 @@ func (a *App) strategyNames() string {
 	return strings.Join(names, ",")
 }
 
+func joinSymbols(syms []exchange.Symbol) string {
+	parts := make([]string, 0, len(syms))
+	for _, s := range syms {
+		parts = append(parts, string(s))
+	}
+	return strings.Join(parts, ",")
+}
+
 // printTelegramBanner reports whether fill notifications will be sent (never logs the token).
 func (a *App) printTelegramBanner() {
 	if a.tg != nil && a.tg.Enabled() {
@@ -628,6 +640,9 @@ func (a *App) invertSummary() string {
 // Run starts market subscriptions, strategy routing, and the review scheduler until ctx ends.
 func (a *App) Run(ctx context.Context) error {
 	defer a.feed.Close()
+	if a.cfdFeed != nil {
+		defer a.cfdFeed.Close()
+	}
 
 	if a.opts.Duration > 0 {
 		var cancel context.CancelFunc
@@ -639,6 +654,7 @@ func (a *App) Run(ctx context.Context) error {
 	if len(symbols) == 0 {
 		return fmt.Errorf("daemon: no symbols configured")
 	}
+	binanceSyms, gateCFDSyms := gate.PartitionMarketSymbols(symbols)
 
 	fmt.Printf("ai-trade daemon %s\n", config.Version)
 	a.printExecutionBanner()
@@ -766,21 +782,36 @@ func (a *App) Run(ctx context.Context) error {
 		}()
 	}
 
-	go func() {
-		if err := a.feed.SubscribeMarkPrice(ctx, symbols, marks); err != nil && ctx.Err() == nil {
-			errCh <- fmt.Errorf("markPrice: %w", err)
-		}
-	}()
-	go func() {
-		if err := a.feed.SubscribeKline(ctx, symbols, exchange.Interval1m, klines); err != nil && ctx.Err() == nil {
-			errCh <- fmt.Errorf("kline: %w", err)
-		}
-	}()
-	go func() {
-		if err := a.feed.SubscribeTick(ctx, symbols, ticks); err != nil && ctx.Err() == nil {
-			errCh <- fmt.Errorf("aggTrade: %w", err)
-		}
-	}()
+	if len(binanceSyms) > 0 {
+		go func() {
+			if err := a.feed.SubscribeMarkPrice(ctx, binanceSyms, marks); err != nil && ctx.Err() == nil {
+				errCh <- fmt.Errorf("markPrice: %w", err)
+			}
+		}()
+		go func() {
+			if err := a.feed.SubscribeKline(ctx, binanceSyms, exchange.Interval1m, klines); err != nil && ctx.Err() == nil {
+				errCh <- fmt.Errorf("kline: %w", err)
+			}
+		}()
+		go func() {
+			if err := a.feed.SubscribeTick(ctx, binanceSyms, ticks); err != nil && ctx.Err() == nil {
+				errCh <- fmt.Errorf("aggTrade: %w", err)
+			}
+		}()
+	}
+	if len(gateCFDSyms) > 0 && a.cfdFeed != nil {
+		a.log.Info("gate CFD mark poll",
+			"symbols", joinSymbols(gateCFDSyms),
+			"interval", a.cfdFeed.Interval.String(),
+		)
+		fmt.Printf("gate_cfd_marks=on symbols=%s interval=%s (Dow DIA→US30 public ticker)\n",
+			joinSymbols(gateCFDSyms), a.cfdFeed.Interval)
+		go func() {
+			if err := a.cfdFeed.RunAll(ctx, gateCFDSyms, marks, klines, ticks); err != nil && ctx.Err() == nil {
+				errCh <- fmt.Errorf("gateCFD: %w", err)
+			}
+		}()
+	}
 
 	if a.opts.SmokeChart {
 		return a.runSmokeChart(ctx)
@@ -1623,6 +1654,10 @@ func (a *App) refreshFunding(ctx context.Context) {
 	}
 	for _, s := range a.cfg.Symbols {
 		sym := exchange.Symbol(s)
+		// Skip Gate-only CFD indices (no Binance premiumIndex; DIAUSDT≠Dia crypto).
+		if !broker.SupportsSymbol(broker.NameBinance, sym) {
+			continue
+		}
 		idx, err := a.fundingCli.FetchPremiumIndex(ctx, sym)
 		if err != nil {
 			a.log.Debug("funding fetch", "symbol", sym, "err", err)
