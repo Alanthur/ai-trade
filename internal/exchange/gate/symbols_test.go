@@ -24,4 +24,7 @@ func TestMapSymbol(t *testing.T) {
 	if _, err := MapSymbol(exchange.Symbol("QQQUSDT")); err == nil {
 		t.Fatal("expected TradFi reject for QQQUSDT")
 	}
+	if got := CanonicalSymbol("BTC_USDT"); got != "BTCUSDT" {
+		t.Fatalf("canonical=%s", got)
+	}
 }

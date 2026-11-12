@@ -386,6 +386,18 @@ func TestEnabledVenuesLegacyName(t *testing.T) {
 	}
 }
 
+func TestEnabledVenuesPerVenueFlag(t *testing.T) {
+	off := false
+	ex := ExchangeConfig{
+		Venues: []string{"binance", "gate"},
+		Gate:   GateKeysConfig{Enabled: &off},
+	}
+	got := ex.EnabledVenues()
+	if len(got) != 1 || got[0] != "binance" {
+		t.Fatalf("got %v", got)
+	}
+}
+
 func TestStrategyVenueAllowlist(t *testing.T) {
 	s := StrategyConfig{Venues: []string{"binance", "gate"}}
 	got := s.VenueAllowlist()

@@ -19,8 +19,6 @@ type VenueBuildInput struct {
 
 // NewTradingVenue builds the live adapter for resolved.Name.
 // Call only when resolved.Mode == ModeLive.
-//
-// Gate: scaffold only — refuses LIVE until a full REST client is implemented.
 func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 	if in.Resolved.Mode != ModeLive {
 		return nil, fmt.Errorf("broker: NewTradingVenue requires LIVE mode (got %s)", in.Resolved.Mode)
@@ -46,8 +44,7 @@ func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 		return rest, nil
 
 	case NameGate:
-		// Scaffold: construct client for registration / future wiring, but refuse LIVE.
-		_, err := gate.NewREST(gate.RESTConfig{
+		rest, err := gate.NewREST(gate.RESTConfig{
 			APIKey:     creds.APIKey,
 			APISecret:  creds.APISecret,
 			Settle:     in.Exchange.Gate.Settle,
@@ -57,7 +54,10 @@ func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gate venue: %w", err)
 		}
-		return nil, fmt.Errorf("broker: exchange venue=gate LIVE is scaffold-only — implement Gate REST trading before enabling live_trading_enabled (stay on paper or use venues including binance)")
+		if !rest.Enabled() {
+			return nil, fmt.Errorf("gate venue: adapter disabled (empty credentials)")
+		}
+		return rest, nil
 
 	default:
 		return nil, fmt.Errorf("broker: no live adapter for exchange venue %q", name)
@@ -65,7 +65,7 @@ func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 }
 
 // BuildLiveVenues constructs live TradingVenue adapters for multi.LiveVenues.
-// Shared across strategy books. Gate is never in LiveVenues (demoted in ResolveMulti).
+// Shared across strategy books.
 func BuildLiveVenues(multi MultiResolveResult, ex config.ExchangeConfig, log *slog.Logger) (map[string]exchange.TradingVenue, error) {
 	out := make(map[string]exchange.TradingVenue, len(multi.LiveVenues))
 	if multi.Mode != ModeLive || len(multi.LiveVenues) == 0 {

@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.29.0-multi-venue"
+const Version = "0.30.0-gate-live"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -95,14 +95,14 @@ type ExchangeConfig struct {
 	// LiveTradingEnabled is a hard safety latch; live requires this AND non-empty keys.
 	// Keys alone without this flag stay on paper (with a startup warning).
 	LiveTradingEnabled bool `yaml:"live_trading_enabled"`
-	Binance            BinanceKeysConfig `yaml:"binance"`
-	// Gate is scaffold-only until REST trading is implemented; safe to leave empty.
-	// Still participates in multi-venue config / paper routing / symbol mapping.
+	Binance BinanceKeysConfig `yaml:"binance"`
+	// Gate USDT perpetual LIVE adapter; safe with empty keys (PAPER routing only).
 	Gate GateKeysConfig `yaml:"gate"`
 }
 
-// EnabledVenues returns the normalized, de-duplicated venue list.
-// Prefer Venues; if empty, treat Name as a one-element list (legacy).
+// EnabledVenues returns the normalized, de-duplicated venue list after per-venue
+// enabled filters. Prefer Venues; if empty, treat Name as a one-element list (legacy).
+// exchange.<venue>.enabled:false excludes that venue even when listed in venues.
 func (e ExchangeConfig) EnabledVenues() []string {
 	seen := map[string]struct{}{}
 	out := make([]string, 0, len(e.Venues)+1)
@@ -112,6 +112,9 @@ func (e ExchangeConfig) EnabledVenues() []string {
 			return
 		}
 		if _, ok := seen[n]; ok {
+			return
+		}
+		if !e.venueEnabled(n) {
 			return
 		}
 		seen[n] = struct{}{}
@@ -124,13 +127,30 @@ func (e ExchangeConfig) EnabledVenues() []string {
 		add(e.Name)
 	}
 	if len(out) == 0 {
-		out = []string{"binance"}
+		// Name/venues filtered out entirely → fall back to binance when it is enabled.
+		if e.venueEnabled("binance") {
+			out = []string{"binance"}
+		}
 	}
 	return out
 }
 
+func (e ExchangeConfig) venueEnabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "gate":
+		return e.Gate.IsEnabled()
+	case "binance":
+		return e.Binance.IsEnabled()
+	default:
+		return true
+	}
+}
+
 // BinanceKeysConfig holds optional YAML keys (prefer env) for USDT-M trading.
 type BinanceKeysConfig struct {
+	// Enabled filters this venue out of EnabledVenues when explicitly false.
+	// nil / omitted → true (listed venues participate).
+	Enabled      *bool  `yaml:"enabled"`
 	APIKey       string `yaml:"api_key"`
 	APISecret    string `yaml:"api_secret"`
 	APIKeyEnv    string `yaml:"api_key_env"`    // default BINANCE_API_KEY
@@ -139,9 +159,16 @@ type BinanceKeysConfig struct {
 	UseTestnet bool `yaml:"use_testnet"`
 }
 
+// IsEnabled reports whether this venue may participate (default true).
+func (b BinanceKeysConfig) IsEnabled() bool {
+	return b.Enabled == nil || *b.Enabled
+}
+
 // GateKeysConfig holds optional YAML keys (prefer env) for Gate.io USDT futures.
-// Live trading is scaffold-only — see internal/exchange/gate.
 type GateKeysConfig struct {
+	// Enabled filters this venue out of EnabledVenues when explicitly false.
+	// nil / omitted → true. LIVE still needs keys + live_trading_enabled.
+	Enabled      *bool  `yaml:"enabled"`
 	APIKey       string `yaml:"api_key"`
 	APISecret    string `yaml:"api_secret"`
 	APIKeyEnv    string `yaml:"api_key_env"`    // default GATE_API_KEY
@@ -150,6 +177,11 @@ type GateKeysConfig struct {
 	Settle string `yaml:"settle"`
 	// UseTestnet forces Gate futures testnet REST hosts when true.
 	UseTestnet bool `yaml:"use_testnet"`
+}
+
+// IsEnabled reports whether this venue may participate (default true).
+func (g GateKeysConfig) IsEnabled() bool {
+	return g.Enabled == nil || *g.Enabled
 }
 
 // RegimeGatingConfig is the central market-regime engine (default refresh 60s).
@@ -1294,11 +1326,14 @@ func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	if overlay.Name != "" || overlay.Mode != "" || len(overlay.Venues) > 0 || overlay.LiveTradingEnabled ||
 		overlay.Binance.APIKey != "" || overlay.Binance.APISecret != "" ||
 		overlay.Binance.APIKeyEnv != "" || overlay.Binance.APISecretEnv != "" ||
-		overlay.Binance.UseTestnet ||
+		overlay.Binance.UseTestnet || overlay.Binance.Enabled != nil ||
 		overlay.Gate.APIKey != "" || overlay.Gate.APISecret != "" ||
 		overlay.Gate.APIKeyEnv != "" || overlay.Gate.APISecretEnv != "" ||
-		overlay.Gate.Settle != "" || overlay.Gate.UseTestnet {
+		overlay.Gate.Settle != "" || overlay.Gate.UseTestnet || overlay.Gate.Enabled != nil {
 		out.LiveTradingEnabled = overlay.LiveTradingEnabled
+	}
+	if overlay.Binance.Enabled != nil {
+		out.Binance.Enabled = overlay.Binance.Enabled
 	}
 	if overlay.Binance.APIKey != "" {
 		out.Binance.APIKey = overlay.Binance.APIKey
@@ -1314,6 +1349,9 @@ func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	}
 	if overlay.Binance.UseTestnet {
 		out.Binance.UseTestnet = true
+	}
+	if overlay.Gate.Enabled != nil {
+		out.Gate.Enabled = overlay.Gate.Enabled
 	}
 	if overlay.Gate.APIKey != "" {
 		out.Gate.APIKey = overlay.Gate.APIKey

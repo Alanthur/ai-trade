@@ -12,7 +12,6 @@ type MultiResolveResult struct {
 	Mode   Mode
 	Venues []string // enabled configured venues (normalized)
 	// LiveVenues are venues that should get a live TradingVenue adapter.
-	// Gate scaffold is never included even when keys+latch are set.
 	LiveVenues []string
 	PerVenue   []ResolveResult
 	Reason     string
@@ -25,11 +24,10 @@ type MultiResolveResult struct {
 // ResolveMulti resolves paper/live per enabled venue and aggregates an overall mode.
 //
 // Rules:
-//   - exchange.venues (or legacy name) lists concurrent venues
+//   - exchange.venues (or legacy name) lists concurrent venues (filtered by
+//     exchange.<venue>.enabled)
 //   - each venue resolves independently with its own env/YAML keys
-//   - gate LIVE is demoted to paper participation (scaffold) with a warn — does not
-//     fail the whole startup when other venues can go live
-//   - overall LIVE only if ≥1 non-scaffold venue resolves LIVE
+//   - overall LIVE only if ≥1 venue resolves LIVE (keys + live_trading_enabled)
 //   - mode=live with zero live-capable venues → error
 func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) (MultiResolveResult, error) {
 	venues := ex.EnabledVenues()
@@ -67,21 +65,8 @@ func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) 
 		if err != nil {
 			return MultiResolveResult{}, fmt.Errorf("venue %s: %w", name, err)
 		}
-		if res.Mode == ModeLive && name == NameGate {
-			// Scaffold: keep gate in multi-venue config / paper routing / mapping,
-			// but do not build a live adapter.
-			res.Mode = ModePaper
-			res.Warn = "gate LIVE is scaffold-only — participating in multi-venue paper/mapping only"
-			res.Reason = "exchange.venues includes gate -> PAPER (scaffold; no live REST yet)"
-			warns = append(warns, res.Warn)
-		}
-		if res.Warn != "" && name != NameGate {
+		if res.Warn != "" {
 			warns = append(warns, fmt.Sprintf("%s: %s", name, res.Warn))
-		} else if res.Warn != "" && name == NameGate && res.Mode == ModePaper {
-			// already added for scaffold demotion when ModeLive; also surface key-without-latch warns
-			if !strings.Contains(res.Warn, "scaffold") {
-				warns = append(warns, fmt.Sprintf("%s: %s", name, res.Warn))
-			}
 		}
 		if res.Mode == ModeLive {
 			liveNames = append(liveNames, name)
@@ -95,10 +80,10 @@ func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) 
 		overall = ModeLive
 	}
 
-	// mode=live must produce at least one live venue (gate-only → fail).
+	// mode=live must produce at least one live venue.
 	if cfgMode == ConfigModeLive && len(liveNames) == 0 {
 		return MultiResolveResult{}, fmt.Errorf(
-			"broker: exchange.mode=live refused — no live-capable venue among %v (gate is scaffold-only; need binance keys+latch)",
+			"broker: exchange.mode=live refused — no live-capable venue among %v (need keys + live_trading_enabled for at least one enabled venue)",
 			venues,
 		)
 	}

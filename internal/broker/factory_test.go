@@ -1,14 +1,13 @@
 package broker
 
 import (
-	"strings"
 	"testing"
 
 	"ai-trade/internal/config"
 )
 
-func TestNewTradingVenueGateScaffoldRefusesLive(t *testing.T) {
-	_, err := NewTradingVenue(VenueBuildInput{
+func TestNewTradingVenueGateLiveBuilds(t *testing.T) {
+	v, err := NewTradingVenue(VenueBuildInput{
 		Resolved: ResolveResult{
 			Mode: ModeLive,
 			Name: NameGate,
@@ -23,11 +22,11 @@ func TestNewTradingVenueGateScaffoldRefusesLive(t *testing.T) {
 			Gate: config.GateKeysConfig{Settle: "usdt"},
 		},
 	})
-	if err == nil {
-		t.Fatal("expected gate LIVE scaffold refuse")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(err.Error(), "scaffold") {
-		t.Fatalf("err=%v", err)
+	if v == nil || v.Name() != NameGate {
+		t.Fatalf("venue=%v", v)
 	}
 }
 

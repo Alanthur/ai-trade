@@ -46,3 +46,16 @@ func MapSymbol(canonical exchange.Symbol) (string, error) {
 		return "", fmt.Errorf("gate: unsupported symbol mapping for %q (want *USDT)", canonical)
 	}
 }
+
+// CanonicalSymbol converts a Gate native contract id (BTC_USDT) back to
+// Binance-style canonical (BTCUSDT). Unknown shapes are uppercased as-is.
+func CanonicalSymbol(native string) string {
+	s := strings.ToUpper(strings.TrimSpace(native))
+	if s == "" {
+		return s
+	}
+	if i := strings.LastIndex(s, "_"); i > 0 && i < len(s)-1 {
+		return s[:i] + s[i+1:]
+	}
+	return s
+}

@@ -32,21 +32,24 @@ symbol_sets:
 # Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret for that venue.
 # Prefer env secrets over YAML (never commit real keys).
 # mode=auto → LIVE only when latch+keys; otherwise PAPER. Keys alone without latch → PAPER (+ warn).
-# Gate LIVE is scaffold-only but still participates in config / paper routing / symbol mapping.
+# Per-venue enabled:false excludes the venue from EnabledVenues even if listed below.
+# Gate listed without keys stays PAPER (routing/mapping only) — does not force LIVE.
 exchange:
   venues: [binance, gate]    # concurrent; drop gate to stay binance-only
   name: binance              # legacy single-select fallback when venues omitted
   mode: auto                 # auto | paper | live
   live_trading_enabled: false
   binance:
+    enabled: true
     api_key: ""              # leave empty; prefer env
     api_secret: ""
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
     use_testnet: false
-  # Gate.io USDT futures — scaffold for LIVE; OK in venues for PAPER routing/mapping.
-  # LIVE later: implement REST in internal/exchange/gate, set GATE_* env, live_trading_enabled: true.
+  # Gate.io USDT perpetual — LIVE when enabled + GATE_* env + live_trading_enabled.
+  # Keep enabled:true + empty keys to participate in PAPER multi-venue routing only.
   gate:
+    enabled: true            # false → drop from venues even if listed above
     api_key: ""
     api_secret: ""
     api_key_env: GATE_API_KEY

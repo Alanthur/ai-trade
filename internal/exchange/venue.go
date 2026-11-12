@@ -24,7 +24,7 @@ type BalanceSnapshot struct {
 // TradingVenue is a pluggable live exchange adapter (signed private REST).
 // Market data stays on Feed implementations; this interface is for trading only.
 //
-// Implementations: Binance USDT-M (production), Gate.io USDT futures (scaffold).
+// Implementations: Binance USDT-M, Gate.io USDT perpetual futures.
 type TradingVenue interface {
 	// Name returns the config id: "binance" | "gate" | …
 	Name() string
