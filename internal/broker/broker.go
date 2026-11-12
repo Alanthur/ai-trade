@@ -9,13 +9,13 @@ import (
 // Broker is the execution abstraction used by the daemon.
 // Strategies never call this directly — they emit signals; the daemon routes via Broker.
 //
-// PAPER: PaperBroker → local paper engine only.
-// LIVE: LiveBroker → paper gates first, then TradingVenue (Binance / Gate / …).
+// PAPER: PaperBroker / MultiBroker → local paper engine once (shared ledger).
+// LIVE: MultiBroker → paper gates first, then fan-out PlaceMarket to live venues.
 type Broker interface {
 	exchange.OrderRouter
 	Mode() Mode
-	// VenueName is the configured exchange.name ("binance", "gate", …).
-	// PAPER still reports the configured venue so ops can see the default target.
+	// VenueName is the configured venue id(s): "binance" or "binance,gate".
+	// PAPER still reports configured venues so ops can see routing targets.
 	VenueName() string
 }
 

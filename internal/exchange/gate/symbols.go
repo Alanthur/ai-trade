@@ -7,12 +7,23 @@ import (
 	"ai-trade/internal/exchange"
 )
 
+// binanceTradFiOnly are Binance USDT-M TradFi perps not listed on Gate.
+var binanceTradFiOnly = map[string]struct{}{
+	"SPYUSDT": {},
+	"QQQUSDT": {},
+}
+
 // MapSymbol converts a canonical Binance-style symbol (BTCUSDT) to Gate
 // futures contract id (BTC_USDT). Extend as more contracts are enabled.
+// Rejects Binance TradFi-only symbols (SPYUSDT/QQQUSDT) so multi-venue
+// routing excludes Gate for those contracts.
 func MapSymbol(canonical exchange.Symbol) (string, error) {
 	s := strings.ToUpper(strings.TrimSpace(string(canonical)))
 	if s == "" {
 		return "", fmt.Errorf("gate: empty symbol")
+	}
+	if _, only := binanceTradFiOnly[s]; only {
+		return "", fmt.Errorf("gate: %s is Binance TradFi-only (not listed on Gate)", s)
 	}
 	// Already Gate-style?
 	if strings.Contains(s, "_") {

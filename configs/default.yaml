@@ -1,7 +1,7 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.28.0 multi-exchange (2026-11-12): pluggable broker venues (binance production, gate scaffold).
-# Prior: 0.27.1 binance-us-index (SPYUSDT+QQQUSDT); 0.26.1 macro-fed-speech.
+# v0.29.0 multi-venue (2026-11-12): concurrent venues fan-out + per-strategy venue allowlist.
+# Prior: 0.28.0 multi-exchange (binance + gate scaffold); 0.27.1 binance-us-index.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -25,13 +25,17 @@ symbol_sets:
     - SPYUSDT   # S&P 500 via SPY ETF
     - QQQUSDT   # Nasdaq-100 via QQQ ETF
 
-# Execution venue: paper (default) vs live on the selected exchange adapter.
-# name selects the live adapter (binance production | gate scaffold). Paper engine is shared.
+# Execution venues: multi-select concurrent adapters (fan-out Place on all that support the symbol).
+# venues preferred; legacy name alone still works as a one-element list.
+# Paper: one shared ledger per strategy (venue tags in logs only — PnL/pool DD unchanged).
+# LIVE: paper gate once, then PlaceMarket fan-out to live-capable targets; partial fails are logged.
 # Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret for that venue.
 # Prefer env secrets over YAML (never commit real keys).
 # mode=auto → LIVE only when latch+keys; otherwise PAPER. Keys alone without latch → PAPER (+ warn).
+# Gate LIVE is scaffold-only but still participates in config / paper routing / symbol mapping.
 exchange:
-  name: binance              # binance | gate
+  venues: [binance, gate]    # concurrent; drop gate to stay binance-only
+  name: binance              # legacy single-select fallback when venues omitted
   mode: auto                 # auto | paper | live
   live_trading_enabled: false
   binance:
@@ -40,9 +44,8 @@ exchange:
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
     use_testnet: false
-  # Gate.io USDT futures — scaffold only (config + stubs). Leave disabled; no keys required.
-  # To enable later: implement REST in internal/exchange/gate, set name: gate,
-  # GATE_API_KEY/GATE_API_SECRET, live_trading_enabled: true.
+  # Gate.io USDT futures — scaffold for LIVE; OK in venues for PAPER routing/mapping.
+  # LIVE later: implement REST in internal/exchange/gate, set GATE_* env, live_trading_enabled: true.
   gate:
     api_key: ""
     api_secret: ""
@@ -322,6 +325,7 @@ strategies:
   - name: short_term_reversal
     enabled: true
     symbol_set: us_index
+    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -346,6 +350,7 @@ strategies:
   - name: overnight_fade
     enabled: true
     symbol_set: us_index
+    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -380,6 +385,7 @@ strategies:
   - name: macro_event_scalp
     enabled: true
     symbol_set: us_index
+    venues: [binance]        # SPYUSDT/QQQUSDT TradFi — Binance only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2

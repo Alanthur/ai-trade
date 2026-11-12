@@ -153,9 +153,9 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 **诚实说明**：RSS/API 有分钟级延迟；关键词情绪很吵；Polymarket「上涨」类问题与永续方向并非一一对应。一期只用于纸交易实验，不要当实盘信号。
 
 
-## 启用实盘（多交易所适配器）
+## 启用实盘（多交易所 / 多 venue 并发）
 
-默认 **PAPER**（模拟盘），`exchange.name: binance`。实盘走可插拔 `TradingVenue`（当前生产：Binance USDT-M；Gate.io 仅脚手架）。行情仍用现有 Binance 公开 WebSocket。
+默认 **PAPER**（模拟盘），`exchange.venues: [binance, gate]`（也可只写 legacy `exchange.name`）。订单 fan-out 到「策略 allowlist ∩ 已启用 venues ∩ 支持该符号的 venues」。纸盘仍是**每策略一本共享账本**（只下一次，日志带 venue 标签）。实盘：`TradingVenue`（Binance 生产；Gate LIVE 脚手架）纸盘门控后 fan-out。行情仍用 Binance 公开 WebSocket。
 
 ### 安全门槛（必须同时满足）
 
@@ -169,12 +169,12 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 |--------|------------------------|------|------|
 | `auto`（默认） | `false` | 空 | **PAPER** |
 | `auto` | `false` | 有 | **PAPER** + 启动警告（拒绝因缺 latch） |
-| `auto` | `true` | 有 | **LIVE**（binance）；gate → 启动拒绝（scaffold） |
+| `auto` | `true` | 有 | **LIVE**（binance 等可生产 venue）；gate 在 venues 中则降级为 paper/mapping（scaffold） |
 | `live` | `false` | 任意 | **启动失败**（拒绝） |
 | `live` | `true` | 空 | **启动失败** |
 | `paper` | 任意 | 任意 | **PAPER** |
 
-启动横幅会打印 `*** EXECUTION MODE: PAPER *** venue=binance` 或 `*** EXECUTION MODE: LIVE *** venue=…`（密钥脱敏）。
+启动横幅会打印 `*** EXECUTION MODE: PAPER *** venues=binance,gate` 或 `*** EXECUTION MODE: LIVE *** venues=…`（密钥脱敏）。
 
 ### 启用 Binance 步骤（PowerShell）
 
@@ -185,7 +185,8 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 # 2) configs/default.yaml
 # exchange:
-#   name: binance
+#   venues: [binance]            # 或 [binance, gate]
+#   name: binance                # legacy 单选（venues 空时生效）
 #   mode: auto
 #   live_trading_enabled: true   # 显式打开
 #   binance:
@@ -195,26 +196,39 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 # 3) 建议先只开 1 个策略（多策略共用同一期货账户）
 .\scripts\start-aitrade.ps1
-# 确认日志出现 *** EXECUTION MODE: LIVE *** venue=binance
+# 确认日志出现 *** EXECUTION MODE: LIVE *** venues=binance
 ```
 
 关闭实盘：设 `live_trading_enabled: false` 或清空密钥，或 `mode: paper`，重启后应见 **PAPER**。
 
-实现要点：`PaperBroker` vs `LiveBroker` + `exchange.TradingVenue`（binance / gate）；策略代码不变。Live 下先过本地纸盘门控再发交易所市价单，并镜像到策略账本。LIVE 会强制关闭 `paper.auto_reset_on_block`。
+实现要点：`MultiBroker`（共享纸盘 + 可选 LIVE fan-out）+ `exchange.TradingVenue`；策略可用 `venues: [binance]` 限定场（如 us_index TradFi）。LIVE 会强制关闭 `paper.auto_reset_on_block`。
 
-### 以后打开 Gate.io（脚手架）
+### 同时启用 Binance + Gate（纸盘 / 路由）
+
+```yaml
+exchange:
+  venues: [binance, gate]
+  mode: auto
+  live_trading_enabled: false   # 保持 PAPER
+```
+
+us_index 策略请加 `venues: [binance]`（SPYUSDT/QQQUSDT 仅币安 TradFi）。Gate LIVE 仍为脚手架。
+
+### 以后打开 Gate.io LIVE（脚手架）
 
 1. 完成 `internal/exchange/gate` REST 签名下单（去掉 scaffold 拒绝）
 2. 设置 `GATE_API_KEY` / `GATE_API_SECRET`
-3. YAML：`exchange.name: gate` + `live_trading_enabled: true`
-4. 重启；期望 `LIVE venue=gate`
+3. YAML：`exchange.venues: [gate]`（或含 gate）+ `live_trading_enabled: true`
+4. 重启；期望 `LIVE` 且 `live=` 含 `gate`
 
 ## 配置键（`configs/default.yaml`）
 
 | 键 | 默认 | 说明 |
 |----|------|------|
 | `market.id` | `binance_usdm_mainnet_public` | 主网公开只读行情 |
-| `exchange.name` | `binance` | 实盘适配器：`binance`\|`gate`（gate=脚手架） |
+| `exchange.venues` | `[binance, gate]` | 并发 venues；订单 fan-out（gate LIVE=脚手架） |
+| `exchange.name` | `binance` | legacy 单选（`venues` 空时当作单元素列表） |
+| `strategies[].venues` | 空=全开 | 策略级 venue allowlist（如 us_index → `[binance]`） |
 | `exchange.mode` | `auto` | `auto`\|`paper`\|`live`；空密钥 → PAPER |
 | `exchange.live_trading_enabled` | `false` | LIVE 硬开关；仅有密钥不够 |
 | `exchange.binance.api_key` / `api_secret` | 空 | 后备；优先 env `BINANCE_API_KEY` / `BINANCE_API_SECRET` |
@@ -386,6 +400,7 @@ data/charts/                 # 定时/冒烟 5m 蜡烛图 PNG
 - [x] 5m K 线聚合 + 每 2h 完整墙钟窗口 PNG（`:01` 调度；约 24 根；`-smoke-chart`；0.13.1）
 - [x] Binance USDT-M **可选实盘**路径（`live_trading_enabled` + env 密钥；默认 PAPER；0.20.0）
 - [x] 多交易所 Broker（`exchange.name` binance|gate；Gate 脚手架；共享纸盘；0.28.0）
+- [x] 多 venue 并发路由（`exchange.venues` fan-out + 策略 `venues` allowlist；0.29.0）
 - [x] 可选 Telegram 开/平仓群通知（`telegram.enabled` + env token/chat；默认 OFF；0.22.0）
 - [x] `short_term_reversal` 美股开盘反转独立账本（ORR/晨间缺口风格；成交意愿仅确认；0.23.0）
 - [x] Telegram 多群 + 个人私聊 fan-out（逗号多 ID；合并去重；单失败不阻断；0.24.0）

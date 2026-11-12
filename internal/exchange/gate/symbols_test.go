@@ -18,4 +18,10 @@ func TestMapSymbol(t *testing.T) {
 	if _, err := MapSymbol(exchange.Symbol("")); err == nil {
 		t.Fatal("expected empty error")
 	}
+	if _, err := MapSymbol(exchange.Symbol("SPYUSDT")); err == nil {
+		t.Fatal("expected TradFi reject for SPYUSDT")
+	}
+	if _, err := MapSymbol(exchange.Symbol("QQQUSDT")); err == nil {
+		t.Fatal("expected TradFi reject for QQQUSDT")
+	}
 }

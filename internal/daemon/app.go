@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -109,14 +110,14 @@ type App struct {
 	pool   *risk.PoolGuard
 	loc    *time.Location
 
-	// Execution mode (paper default). Live uses shared TradingVenue + per-book mirror.
-	execMode   broker.Mode
-	execVenue  string // exchange.name: binance | gate
-	execReason string
-	execWarn   string
-	liveVenue  exchange.TradingVenue
-	keySource  string
-	keyMasked  string
+	// Execution mode (paper default). Live uses shared TradingVenue(s) + per-book mirror.
+	execMode    broker.Mode
+	execVenue   string // exchange.venues joined: binance | binance,gate
+	execReason  string
+	execWarn    string
+	liveVenues  map[string]exchange.TradingVenue
+	keySource   string
+	keyMasked   string
 
 	// Open-move gate (USDT); 0 disables. Smoke forces 0. Strategy YAML may override per book.
 	minOpenMove float64
@@ -181,28 +182,15 @@ func New(opts Options) (*App, error) {
 		return nil, fmt.Errorf("paper root: %w", err)
 	}
 
-	yamlKey, yamlSecret, keyEnv, secretEnv := broker.CredsFromExchange(cfg.Exchange)
-	resolved, err := broker.Resolve(broker.ResolveInput{
-		Name:               cfg.Exchange.Name,
-		Mode:               broker.ConfigMode(cfg.Exchange.Mode),
-		LiveTradingEnabled: cfg.Exchange.LiveTradingEnabled,
-		YAMLKey:            yamlKey,
-		YAMLSecret:         yamlSecret,
-		EnvKeyName:         keyEnv,
-		EnvSecretName:      secretEnv,
-	})
+	resolved, err := broker.ResolveMulti(cfg.Exchange, nil)
 	if err != nil {
 		return nil, err
 	}
-	var liveVenue exchange.TradingVenue
+	var liveVenues map[string]exchange.TradingVenue
 	if resolved.Mode == broker.ModeLive {
-		liveVenue, err = broker.NewTradingVenue(broker.VenueBuildInput{
-			Resolved: resolved,
-			Exchange: cfg.Exchange,
-			Log:      log,
-		})
+		liveVenues, err = broker.BuildLiveVenues(resolved, cfg.Exchange, log)
 		if err != nil {
-			return nil, fmt.Errorf("live venue: %w", err)
+			return nil, fmt.Errorf("live venues: %w", err)
 		}
 		// Auto-reset archives/resets paper books — dangerous alongside real orders.
 		if cfg.Paper.AutoResetEnabled() {
@@ -315,20 +303,18 @@ func New(opts Options) (*App, error) {
 		}
 		pool.Add(id, engine.Account())
 
-		var router exchange.OrderRouter
-		if resolved.Mode == broker.ModeLive {
-			lb, err := broker.NewLiveBroker(broker.LiveConfig{
-				Venue:  liveVenue,
-				Engine: engine,
-				Log:    log,
-			})
-			if err != nil {
-				return nil, fmt.Errorf("live broker %s: %w", id, err)
-			}
-			router = lb
-		} else {
-			router = broker.NewPaperBroker(engine, resolved.Name)
+		mb, err := broker.NewMultiBroker(broker.MultiConfig{
+			Mode:          resolved.Mode,
+			Configured:    resolved.Venues,
+			StrategyAllow: sc.VenueAllowlist(),
+			Engine:        engine,
+			Live:          liveVenues,
+			Log:           log,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("multi broker %s: %w", id, err)
 		}
+		router := exchange.OrderRouter(mb)
 		tradeSyms := config.ResolveStrategySymbols(cfg, sc)
 		allow := make(map[exchange.Symbol]struct{}, len(tradeSyms))
 		for _, sym := range tradeSyms {
@@ -354,10 +340,16 @@ func New(opts Options) (*App, error) {
 			bk.takeProfit = 0
 			bk.stopLoss = 0
 		}
+		venueAllow := sc.VenueAllowlist()
+		venueAllowStr := "(all configured)"
+		if len(venueAllow) > 0 {
+			venueAllowStr = strings.Join(venueAllow, ",")
+		}
 		log.Info("strategy symbols",
 			"strategy", id,
 			"symbol_set", sc.SymbolSet,
 			"symbols", strings.Join(tradeSyms, ","),
+			"venues_allow", venueAllowStr,
 		)
 		if invert {
 			log.Info("strategy invert_signals on",
@@ -383,10 +375,10 @@ func New(opts Options) (*App, error) {
 		pool:            pool,
 		loc:             loc,
 		execMode:        resolved.Mode,
-		execVenue:       resolved.Name,
+		execVenue:       strings.Join(resolved.Venues, ","),
 		execReason:      resolved.Reason,
 		execWarn:        resolved.Warn,
-		liveVenue:       liveVenue,
+		liveVenues:      liveVenues,
 		keySource:       resolved.Credentials.Source,
 		keyMasked:       broker.MaskKey(resolved.Credentials.APIKey),
 		minOpenMove:     minOpenMove,
@@ -564,37 +556,43 @@ func (a *App) printExecutionBanner() {
 	}
 	venue := a.execVenue
 	if venue == "" {
-		venue = broker.NormalizeName(a.cfg.Exchange.Name)
+		venue = strings.Join(a.cfg.Exchange.EnabledVenues(), ",")
 	}
+	liveList := make([]string, 0, len(a.liveVenues))
+	for name := range a.liveVenues {
+		liveList = append(liveList, name)
+	}
+	sort.Strings(liveList)
 	switch mode {
 	case broker.ModeLive:
-		testnet := ""
-		switch venue {
-		case broker.NameGate:
-			if a.cfg.Exchange.Gate.UseTestnet {
-				testnet = " testnet=true"
-			}
-		default:
-			if a.cfg.Exchange.Binance.UseTestnet {
-				testnet = " testnet=true"
-			}
+		testnetParts := make([]string, 0, 2)
+		if a.cfg.Exchange.Binance.UseTestnet {
+			testnetParts = append(testnetParts, "binance_testnet=true")
 		}
-		fmt.Printf("*** EXECUTION MODE: LIVE *** venue=%s real orders%s key=%s source=%s latch=true\n",
-			venue, testnet, a.keyMasked, a.keySource)
+		if a.cfg.Exchange.Gate.UseTestnet {
+			testnetParts = append(testnetParts, "gate_testnet=true")
+		}
+		testnet := ""
+		if len(testnetParts) > 0 {
+			testnet = " " + strings.Join(testnetParts, ",")
+		}
+		fmt.Printf("*** EXECUTION MODE: LIVE *** venues=%s live=%s real orders%s key=%s source=%s latch=true\n",
+			venue, strings.Join(liveList, ","), testnet, a.keyMasked, a.keySource)
 		fmt.Printf("execution_reason=%s\n", a.execReason)
-		fmt.Printf("WARNING: multi-strategy books share one futures account — start with one strategy\n")
+		fmt.Printf("WARNING: multi-strategy books share futures account(s) — start with one strategy; LIVE fan-out places on every live target venue\n")
 		a.log.Warn("LIVE trading enabled",
-			"venue", venue,
+			"venues", venue,
+			"live", strings.Join(liveList, ","),
 			"key_masked", a.keyMasked,
 			"key_source", a.keySource,
 			"reason", a.execReason,
 		)
 	default:
-		fmt.Printf("*** EXECUTION MODE: PAPER *** venue=%s simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
+		fmt.Printf("*** EXECUTION MODE: PAPER *** venues=%s simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
 			venue, a.keyMasked, a.keySource, a.cfg.Exchange.LiveTradingEnabled)
 		fmt.Printf("execution_reason=%s\n", a.execReason)
 		a.log.Info("PAPER trading mode",
-			"venue", venue,
+			"venues", venue,
 			"key_masked", a.keyMasked,
 			"key_source", a.keySource,
 			"reason", a.execReason,

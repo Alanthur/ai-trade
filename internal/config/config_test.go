@@ -330,6 +330,10 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 	if cfg.Exchange.Name != "binance" {
 		t.Fatalf("name=%s", cfg.Exchange.Name)
 	}
+	venues := cfg.Exchange.EnabledVenues()
+	if len(venues) < 1 || venues[0] != "binance" {
+		t.Fatalf("venues=%v", venues)
+	}
 	if cfg.Exchange.Mode != "auto" {
 		t.Fatalf("mode=%s", cfg.Exchange.Mode)
 	}
@@ -360,6 +364,10 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 		if loaded.Exchange.Name != "binance" {
 			t.Fatalf("default.yaml name=%s", loaded.Exchange.Name)
 		}
+		got := loaded.Exchange.EnabledVenues()
+		if len(got) < 1 || got[0] != "binance" {
+			t.Fatalf("default.yaml venues=%v", got)
+		}
 		if loaded.Exchange.LiveTradingEnabled || loaded.Exchange.Binance.APIKey != "" || loaded.Exchange.Gate.APIKey != "" {
 			t.Fatalf("default.yaml must stay paper-safe: %+v", loaded.Exchange)
 		}
@@ -367,6 +375,27 @@ func TestLoadExchangeDefaultsPaper(t *testing.T) {
 			t.Fatal("execution.invert_signal must default false")
 		}
 		break
+	}
+}
+
+func TestEnabledVenuesLegacyName(t *testing.T) {
+	ex := ExchangeConfig{Name: "gate"}
+	got := ex.EnabledVenues()
+	if len(got) != 1 || got[0] != "gate" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestStrategyVenueAllowlist(t *testing.T) {
+	s := StrategyConfig{Venues: []string{"binance", "gate"}}
+	got := s.VenueAllowlist()
+	if len(got) != 2 {
+		t.Fatalf("got %v", got)
+	}
+	s = StrategyConfig{Exchange: "binance"}
+	got = s.VenueAllowlist()
+	if len(got) != 1 || got[0] != "binance" {
+		t.Fatalf("alias got %v", got)
 	}
 }
 

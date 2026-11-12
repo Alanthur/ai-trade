@@ -57,19 +57,62 @@ func NewTradingVenue(in VenueBuildInput) (exchange.TradingVenue, error) {
 		if err != nil {
 			return nil, fmt.Errorf("gate venue: %w", err)
 		}
-		return nil, fmt.Errorf("broker: exchange.name=gate LIVE is scaffold-only — implement Gate REST trading before enabling live_trading_enabled (stay on paper or use name=binance)")
+		return nil, fmt.Errorf("broker: exchange venue=gate LIVE is scaffold-only — implement Gate REST trading before enabling live_trading_enabled (stay on paper or use venues including binance)")
 
 	default:
-		return nil, fmt.Errorf("broker: no live adapter for exchange.name=%q", name)
+		return nil, fmt.Errorf("broker: no live adapter for exchange venue %q", name)
 	}
 }
 
-// CredsFromExchange picks YAML key/secret + env names for the selected venue.
-func CredsFromExchange(ex config.ExchangeConfig) (yamlKey, yamlSecret, keyEnv, secretEnv string) {
-	switch NormalizeName(ex.Name) {
+// BuildLiveVenues constructs live TradingVenue adapters for multi.LiveVenues.
+// Shared across strategy books. Gate is never in LiveVenues (demoted in ResolveMulti).
+func BuildLiveVenues(multi MultiResolveResult, ex config.ExchangeConfig, log *slog.Logger) (map[string]exchange.TradingVenue, error) {
+	out := make(map[string]exchange.TradingVenue, len(multi.LiveVenues))
+	if multi.Mode != ModeLive || len(multi.LiveVenues) == 0 {
+		return out, nil
+	}
+	byName := map[string]ResolveResult{}
+	for _, r := range multi.PerVenue {
+		byName[r.Name] = r
+	}
+	for _, name := range multi.LiveVenues {
+		res, ok := byName[name]
+		if !ok || res.Mode != ModeLive {
+			continue
+		}
+		v, err := NewTradingVenue(VenueBuildInput{
+			Resolved: res,
+			Exchange: ex,
+			Log:      log,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("live venue %s: %w", name, err)
+		}
+		out[name] = v
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("broker: LIVE mode but failed to build any live venue adapters")
+	}
+	return out, nil
+}
+
+// CredsForVenue picks YAML key/secret + env names for a specific venue.
+func CredsForVenue(ex config.ExchangeConfig, name string) (yamlKey, yamlSecret, keyEnv, secretEnv string) {
+	switch NormalizeName(name) {
 	case NameGate:
 		return ex.Gate.APIKey, ex.Gate.APISecret, ex.Gate.APIKeyEnv, ex.Gate.APISecretEnv
 	default:
 		return ex.Binance.APIKey, ex.Binance.APISecret, ex.Binance.APIKeyEnv, ex.Binance.APISecretEnv
 	}
+}
+
+// CredsFromExchange picks YAML key/secret + env names for the primary venue
+// (first EnabledVenues entry, else Name). Kept for single-venue call sites.
+func CredsFromExchange(ex config.ExchangeConfig) (yamlKey, yamlSecret, keyEnv, secretEnv string) {
+	venues := ex.EnabledVenues()
+	name := ex.Name
+	if len(venues) > 0 {
+		name = venues[0]
+	}
+	return CredsForVenue(ex, name)
 }

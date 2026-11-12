@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.28.0-multi-exchange"
+const Version = "0.29.0-multi-venue"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -19,7 +19,7 @@ type Root struct {
 	// SymbolSets names reusable tradeable lists (crypto, us_index). Strategies may
 	// reference them via symbol_set. Expanded into Symbols for market-data subscribe.
 	SymbolSets map[string][]string `yaml:"symbol_sets"`
-	// Exchange selects venue (binance|gate) + paper vs live execution (default auto → paper).
+	// Exchange selects one or more venues (binance|gate) + paper vs live execution (default auto → paper).
 	Exchange ExchangeConfig `yaml:"exchange"`
 	// Execution holds cross-cutting open/exit toggles (invert losers, etc.).
 	Execution ExecutionConfig `yaml:"execution"`
@@ -79,19 +79,54 @@ type ExecutionConfig struct {
 }
 
 // ExchangeConfig controls paper vs live order routing across pluggable venues.
-// Conservative default: name=binance, mode=auto, live_trading_enabled=false, empty keys → PAPER.
+// Conservative default: venues=[binance] (or legacy name=binance), mode=auto,
+// live_trading_enabled=false, empty keys → PAPER.
 // Prefer env secrets over YAML (never commit real keys).
 type ExchangeConfig struct {
-	// Name selects the live adapter: binance | gate (default binance). Paper engine is shared.
+	// Venues is the preferred multi-select list (binance | gate). Orders fan out to
+	// the intersection of these, the strategy allowlist (if set), and symbol support.
+	// Empty → fall back to a one-element list from Name (backward compatible).
+	Venues []string `yaml:"venues"`
+	// Name is the legacy single-select venue id (binance | gate, default binance).
+	// Used when Venues is empty; still kept in sync as the primary/banner default.
 	Name string `yaml:"name"`
-	// Mode: auto | paper | live (default auto).
+	// Mode: auto | paper | live (default auto). Applies to every configured venue.
 	Mode string `yaml:"mode"`
 	// LiveTradingEnabled is a hard safety latch; live requires this AND non-empty keys.
 	// Keys alone without this flag stay on paper (with a startup warning).
 	LiveTradingEnabled bool `yaml:"live_trading_enabled"`
 	Binance            BinanceKeysConfig `yaml:"binance"`
 	// Gate is scaffold-only until REST trading is implemented; safe to leave empty.
+	// Still participates in multi-venue config / paper routing / symbol mapping.
 	Gate GateKeysConfig `yaml:"gate"`
+}
+
+// EnabledVenues returns the normalized, de-duplicated venue list.
+// Prefer Venues; if empty, treat Name as a one-element list (legacy).
+func (e ExchangeConfig) EnabledVenues() []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(e.Venues)+1)
+	add := func(raw string) {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if n == "" {
+			return
+		}
+		if _, ok := seen[n]; ok {
+			return
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	for _, v := range e.Venues {
+		add(v)
+	}
+	if len(out) == 0 {
+		add(e.Name)
+	}
+	if len(out) == 0 {
+		out = []string{"binance"}
+	}
+	return out
 }
 
 // BinanceKeysConfig holds optional YAML keys (prefer env) for USDT-M trading.
@@ -206,6 +241,7 @@ type MarketConfig struct {
 // defaultExchange returns conservative paper-first exchange settings.
 func defaultExchange() ExchangeConfig {
 	return ExchangeConfig{
+		Venues:             []string{"binance"},
 		Name:               "binance",
 		Mode:               "auto",
 		LiveTradingEnabled: false,
@@ -658,6 +694,39 @@ type StrategyConfig struct {
 	// SymbolSet names a root.symbol_sets entry (crypto | us_index). Empty → name default:
 	// overnight_fade / short_term_reversal / macro_event_scalp → us_index; else crypto.
 	SymbolSet string `yaml:"symbol_set"`
+
+	// Venues optionally scopes this strategy to a subset of exchange.venues
+	// (e.g. [binance] for SPYUSDT/QQQUSDT TradFi). Empty = all configured venues
+	// that MapSymbol/support the symbol.
+	Venues []string `yaml:"venues"`
+	// Exchange is a singular legacy/alias for a one-element venues allowlist
+	// (e.g. exchange: binance). Ignored when Venues is non-empty.
+	Exchange string `yaml:"exchange"`
+}
+
+// VenueAllowlist returns the normalized strategy venue filter.
+// Empty means "all configured venues that support the symbol".
+func (s StrategyConfig) VenueAllowlist() []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0, len(s.Venues)+1)
+	add := func(raw string) {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if n == "" {
+			return
+		}
+		if _, ok := seen[n]; ok {
+			return
+		}
+		seen[n] = struct{}{}
+		out = append(out, n)
+	}
+	for _, v := range s.Venues {
+		add(v)
+	}
+	if len(out) == 0 {
+		add(s.Exchange)
+	}
+	return out
 }
 
 // OneSymbolOpenEnabled reports whether this strategy allows only one open symbol at a time.
@@ -839,6 +908,7 @@ func Default() Root {
 				// US-open fade (ORR / morning-gap style) → Binance US index TradFi paper; own book.
 				Name: "short_term_reversal", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
+				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
 				OpenWindowMin: 15, FadeUntilMin: 30, MinFadeAfterMin: 5,
 				ImpulseBPS: 18, ReversalFrac: 0.35, PullbackBPS: 8,
 				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
@@ -848,6 +918,7 @@ func Default() Root {
 				// Prior ET-day large-move → next-day / weekend fade on us_index; own book.
 				Name: "overnight_fade", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
+				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
 				LargeMoveBPS: 200, LeadMoveBPS: 200,
 				LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
 				EntryStartMin: 0, EntryEndMin: 90,
@@ -862,6 +933,7 @@ func Default() Root {
 				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) on us_index — own book.
 				Name: "macro_event_scalp", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetUSIndex,
+				Venues:    []string{"binance"}, // TradFi SPY/QQQ only on Binance
 				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
 				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
 				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),
@@ -1209,6 +1281,9 @@ func mergeTelegram(base, overlay TelegramConfig) TelegramConfig {
 
 func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	out := base
+	if overlay.Venues != nil {
+		out.Venues = append([]string(nil), overlay.Venues...)
+	}
 	if overlay.Name != "" {
 		out.Name = overlay.Name
 	}
@@ -1216,7 +1291,7 @@ func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 		out.Mode = overlay.Mode
 	}
 	// LiveTradingEnabled is bool; honor explicit true, and false when mode/keys block present.
-	if overlay.Name != "" || overlay.Mode != "" || overlay.LiveTradingEnabled ||
+	if overlay.Name != "" || overlay.Mode != "" || len(overlay.Venues) > 0 || overlay.LiveTradingEnabled ||
 		overlay.Binance.APIKey != "" || overlay.Binance.APISecret != "" ||
 		overlay.Binance.APIKeyEnv != "" || overlay.Binance.APISecretEnv != "" ||
 		overlay.Binance.UseTestnet ||
@@ -1588,6 +1663,11 @@ func applyExchangeDefaults(e *ExchangeConfig) {
 	def := defaultExchange()
 	if strings.TrimSpace(e.Name) == "" {
 		e.Name = def.Name
+	}
+	if e.Venues == nil {
+		// Missing key → default single venue. Explicit venues: [] stays empty and
+		// EnabledVenues() falls back to Name.
+		e.Venues = append([]string(nil), def.Venues...)
 	}
 	if strings.TrimSpace(e.Mode) == "" {
 		e.Mode = def.Mode
