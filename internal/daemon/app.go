@@ -289,8 +289,10 @@ func New(opts Options) (*App, error) {
 			Log:                  log,
 		})
 		// Restore depleted/live ledger from disk so DD state survives restarts (enables auto-reset).
-		if snap, ok, err := paper.LoadLatestEquity(bookDir); err != nil {
-			log.Warn("paper restore latest_equity", "strategy", id, "err", err)
+		// Prefer latest_equity.json; on NUL/corrupt JSON fall back to last equity.jsonl row
+		// (never silently reset to InitialEquity=500 when ledger history exists).
+		if snap, src, ok, err := paper.LoadBookSnapshotForRestore(bookDir); err != nil {
+			log.Warn("paper restore equity", "strategy", id, "err", err)
 		} else if ok {
 			if err := engine.RestoreFromSnapshot(snap); err != nil {
 				log.Warn("paper restore snapshot", "strategy", id, "err", err)
@@ -300,7 +302,13 @@ func New(opts Options) (*App, error) {
 					"equity", snap.Equity,
 					"peak", snap.PeakEquity,
 					"drawdown_pct", snap.DrawdownPct,
+					"source", src,
 				)
+				if src != "latest_equity.json" {
+					if werr := store.WriteLatestEquity(snap); werr != nil {
+						log.Warn("paper heal latest_equity", "strategy", id, "err", werr)
+					}
+				}
 			}
 		}
 		pool.Add(id, engine.Account())

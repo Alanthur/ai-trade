@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.33.0-loss-cap-dual-guard"
+const Version = "0.33.1-equity-null-restore"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

@@ -73,6 +73,8 @@ func appendJSONL(path string, v any) error {
 }
 
 // WriteLatestEquity dumps a pretty JSON snapshot for quick inspection.
+// Writes via temp + fsync + rename so a crash cannot leave NUL-padded / half-written
+// latest_equity.json that would force InitialEquity fallback on restart.
 func (s *JSONStore) WriteLatestEquity(snap Snapshot) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -81,11 +83,38 @@ func (s *JSONStore) WriteLatestEquity(snap Snapshot) error {
 	if err != nil {
 		return err
 	}
+	return atomicWriteFile(path, data)
+}
+
+func atomicWriteFile(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", tmp, err)
 	}
-	return os.Rename(tmp, path)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write %s: %w", tmp, err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("sync %s: %w", tmp, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("close %s: %w", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		// Windows may refuse replace when dest is locked; try remove+rename once.
+		_ = os.Remove(path)
+		if err2 := os.Rename(tmp, path); err2 != nil {
+			_ = os.Remove(tmp)
+			return fmt.Errorf("rename %s: %w", path, err2)
+		}
+	}
+	return nil
 }
 
 // Flush persists the latest equity snapshot. JSONL appends already open/close

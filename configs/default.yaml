@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.33.0 loss-cap-dual-guard (2026-11-13): mean/macd strategy caps; mean invert SL 80→60;
-#   dual-instance pidfile guard. Still PAPER (live_trading_enabled=false). No profit claim.
-# Prior: 0.32.0 us-index-three; 0.31.0 gate-cfd; 0.30.0 gate-live; 0.29.0 multi-venue.
+# v0.33.1 equity-null-restore (2026-11-14): reject NUL/corrupt latest_equity; fall back to
+#   equity.jsonl; atomic latest write+heal. No trading-lever changes. Still PAPER.
+# Prior: 0.33.0 loss-cap-dual-guard; 0.32.0 us-index-three; 0.31.0 gate-cfd.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
