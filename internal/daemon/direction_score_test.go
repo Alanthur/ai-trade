@@ -3,6 +3,7 @@ package daemon
 import (
 	"math"
 	"testing"
+	"time"
 
 	"ai-trade/internal/config"
 	"ai-trade/internal/exchange"
@@ -89,7 +90,7 @@ func TestEvaluateDirectionGateSameAndOpposite(t *testing.T) {
 		cfg:        config.Root{Execution: config.ExecutionConfig{DirectionGate: gate}, Paper: config.Default().Paper},
 		minEdgeBPS: 18,
 		dirScore:   SimpleScoreProvider{Gate: gate},
-		openScores: map[string]float64{},
+		openScores: map[string]openScoreRecord{},
 		books:      []*book{},
 	}
 
@@ -100,6 +101,21 @@ func TestEvaluateDirectionGateSameAndOpposite(t *testing.T) {
 	})
 	if !dec.Allow || dec.Reject {
 		t.Fatalf("flat should allow: %+v", dec)
+	}
+	if dec.Outcome != OutcomeAllow || dec.ReasonCode != ReasonAllowSameDir {
+		t.Fatalf("flat outcome=%s reason=%s", dec.Outcome, dec.ReasonCode)
+	}
+	if dec.EventKey == "" || dec.Horizon == "" || dec.NewParts == nil {
+		t.Fatalf("expected event metadata on decision: %+v", dec)
+	}
+	p := buildGateDecisionPayload(b, strategy.Signal{
+		Symbol: "BTCUSDT", Side: exchange.SideBuy,
+	}, dec, time.Unix(0, 0).UTC())
+	if p.ReasonCode != ReasonAllowSameDir || p.EventScore <= 0 {
+		t.Fatalf("payload incomplete: %+v", p)
+	}
+	if _, ok := p.Factors["event_weight"]; !ok {
+		t.Fatalf("factors missing event_weight: %+v", p.Factors)
 	}
 }
 

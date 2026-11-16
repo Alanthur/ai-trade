@@ -165,9 +165,10 @@ type App struct {
 	openAtMu sync.Mutex
 	openAt   map[string]time.Time
 
-	// Direction-gate open scores (strategy|symbol → score at open). Cleared on close / auto-reset.
+	// Direction-gate open scores (strategy|symbol → event score + metadata at open).
+	// Cleared on close / auto-reset.
 	openScoreMu sync.Mutex
-	openScores  map[string]float64
+	openScores  map[string]openScoreRecord
 	// dirScore is the pluggable ScoreProvider (default SimpleScoreProvider; Composite hooks OK).
 	dirScore ScoreProvider
 }
@@ -411,7 +412,7 @@ func New(opts Options) (*App, error) {
 		funding:         make(map[exchange.Symbol]float64),
 		tg:              notify.New(cfg.Telegram, log),
 		openAt:          make(map[string]time.Time),
-		openScores:      make(map[string]float64),
+		openScores:      make(map[string]openScoreRecord),
 		dirScore: CompositeScoreProvider{
 			Base: SimpleScoreProvider{Gate: cfg.Execution.DirectionGate},
 			// Phase-1: no situational modifiers. Register ScoreModifier here later
@@ -1092,18 +1093,7 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		if !sig.ReduceOnly && a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
 			dec := a.evaluateDirectionGate(b, sig)
 			if dec.Reject {
-				a.log.Info("skip open: direction_gate score too low",
-					"strategy", b.id,
-					"symbol", sig.Symbol,
-					"side", sig.Side,
-					"new_score", fmt.Sprintf("%.4f", dec.NewScore),
-					"new_detail", dec.NewDetail,
-					"held_aggregate", dec.HeldAggregate,
-					"held_score", fmt.Sprintf("%.4f", dec.HeldScore),
-					"opposing", len(dec.Opposing),
-					"reason", dec.RejectReason,
-					"signal_reason", sig.Reason,
-				)
+				a.logDirectionGateDecision(b, sig, dec)
 				continue
 			}
 		}
@@ -1413,28 +1403,46 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		return nil
 	}
 
-	var openScore float64
-	var openDetail string
+	var openRec openScoreRecord
 	if a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
 		dirDec := a.evaluateDirectionGate(b, sig)
-		openScore, openDetail = dirDec.NewScore, dirDec.NewDetail
+		openRec = openScoreRecord{
+			Score:    dirDec.NewScore,
+			EventKey: dirDec.EventKey,
+			Horizon:  dirDec.Horizon,
+			Formula:  dirDec.NewDetail,
+			Parts:    dirDec.NewParts,
+		}
 		if dirDec.Reject {
+			a.logDirectionGateDecision(b, sig, dirDec)
 			return fmt.Errorf("direction_gate: %s", dirDec.RejectReason)
 		}
 		if len(dirDec.Opposing) > 0 {
-			if err := a.displaceOpposingLocked(ctx, b, sig, dirDec); err != nil {
+			displaced, err := a.displaceOpposingLocked(ctx, b, sig, dirDec)
+			if err != nil {
 				a.log.Warn("direction_gate displace failed; rejecting new open",
 					"strategy", b.id, "symbol", sym, "side", sig.Side,
+					"event_key", dirDec.EventKey,
+					"horizon", dirDec.Horizon,
 					"new_score", fmt.Sprintf("%.4f", dirDec.NewScore),
 					"held_score", fmt.Sprintf("%.4f", dirDec.HeldScore),
+					"reason_code", dirDec.ReasonCode,
 					"err", err)
 				return err
 			}
+			dirDec = displaced
 		}
+		a.logDirectionGateDecision(b, sig, dirDec)
 	} else {
 		// Gate off / smoke: still record a score so a later enable has baselines.
 		sc := a.scoreSignal(b, sig)
-		openScore, openDetail = sc.Score, sc.Formula
+		openRec = openScoreRecord{
+			Score:    sc.Score,
+			EventKey: sc.EventKey,
+			Horizon:  sc.Horizon,
+			Formula:  sc.Formula,
+			Parts:    sc.Parts,
+		}
 	}
 
 	ack, err := b.router.Place(ctx, exchange.OrderRequest{
@@ -1450,12 +1458,14 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 	}
 	a.orderCount.Add(1)
 	a.logTrade(b.id, ack, sig.Reason)
-	if openScore > 0 {
-		a.rememberOpenScore(b.id, sym, openScore)
+	if openRec.Score > 0 {
+		a.rememberOpenScore(b.id, sym, openRec)
 		a.log.Info("direction_gate open score recorded",
 			"strategy", b.id, "symbol", sym, "side", sig.Side,
-			"score", fmt.Sprintf("%.4f", openScore),
-			"detail", openDetail,
+			"event_key", openRec.EventKey,
+			"horizon", openRec.Horizon,
+			"score", fmt.Sprintf("%.4f", openRec.Score),
+			"detail", openRec.Formula,
 		)
 	}
 	return nil

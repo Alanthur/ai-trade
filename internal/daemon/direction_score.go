@@ -41,9 +41,11 @@ type ScoreContext struct {
 
 // ScoreResult is a deterministic scored open EVENT (or held-leg stored event score).
 type ScoreResult struct {
-	Score   float64
-	Parts   map[string]float64 // logged components (class, tf, strength, invert, regime, …)
-	Formula string             // human-readable product chain
+	Score    float64
+	Parts    map[string]float64 // logged components (class, tf, event_weight, strength, …)
+	Formula  string             // human-readable product chain
+	EventKey string             // resolved catalog / fallback event id
+	Horizon  string             // resolved TF horizon for THIS event
 }
 
 // ScoreProvider computes a comparable direction score for an open intent or held leg.
@@ -107,18 +109,21 @@ func (p SimpleScoreProvider) Score(ctx ScoreContext) ScoreResult {
 		score = 0
 	}
 	parts := map[string]float64{
-		"class":    class,
-		"tf":       tf,
-		"event":    ev,
-		"strength": strength,
-		"quality":  quality,
-		"invert":   invertMult,
-		"regime":   regimeMult,
-		"notional": notionalMult,
+		"class":         class,
+		"tf":            tf,
+		"event_weight":  ev,
+		"strength":      strength,
+		"quality":       quality,
+		"invert":        invertMult,
+		"regime":        regimeMult,
+		"notional":      notionalMult,
 	}
 	formula := fmt.Sprintf("evt=%s cls%.3f×tf[%s]%.2f×ev%.2f×%.2fbps×q%.2f×inv%.2f×reg%.2f×not%.2f=%.4f",
 		eventKey, class, horizon, tf, ev, strength, quality, invertMult, regimeMult, notionalMult, score)
-	return ScoreResult{Score: score, Parts: parts, Formula: formula}
+	return ScoreResult{
+		Score: score, Parts: parts, Formula: formula,
+		EventKey: eventKey, Horizon: horizon,
+	}
 }
 
 func signalStrengthBPS(ctx ScoreContext) float64 {
