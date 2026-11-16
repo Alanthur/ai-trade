@@ -168,9 +168,11 @@ func (s *TickMomentum) OnTick(_ context.Context, t exchange.Tick) ([]Signal, err
 	s.lastFire[t.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "tick.momentum_burst_up"
 	reason := fmt.Sprintf("tick momentum +%.2f bps over %d ticks last=%.4f regime=trend", bps, w, last)
 	if dir < 0 {
 		side = exchange.SideSell
+		eventKey = "tick.momentum_burst_down"
 		reason = fmt.Sprintf("tick momentum %.2f bps over %d ticks last=%.4f regime=trend", bps, w, last)
 	}
 	return []Signal{{
@@ -181,6 +183,8 @@ func (s *TickMomentum) OnTick(_ context.Context, t exchange.Tick) ([]Signal, err
 		Reason:    reason,
 		MoveFrac:  BPSToFrac(math.Abs(bps)),
 		MoveKnown: true,
+		Horizon:   "tick",
+		EventKey:  eventKey,
 	}}, nil
 }
 

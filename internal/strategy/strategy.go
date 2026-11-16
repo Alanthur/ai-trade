@@ -25,6 +25,18 @@ type Signal struct {
 	// MoveKnown is false when the strategy has no price-move metric (e.g. poly_news);
 	// the daemon then proxies with paper.min_edge_bps.
 	MoveKnown bool
+	// Horizon is the trigger timeframe/horizon for THIS signal event (not a static
+	// strategy attribute). Examples: "tick", "1m", "5m", "15m", "1h", "4h", "1d", "event".
+	// Empty → daemon fills from execution.direction_gate.strategy_horizons / default.
+	// Same strategy can emit different horizons (e.g. MACD 5m reverse vs 4h reverse).
+	Horizon string
+	// EventKey identifies the firing event type for scoring catalogs
+	// (e.g. "macd.cross.4h", "donchian.breakout.1m"). Empty → derived as
+	// "<strategy>/<horizon>". Align with docs/scorable-signal-events-*.md when present.
+	EventKey string
+	// PatternQuality is an optional [0,1+] quality multiplier for THIS event
+	// (pattern clarity / confirmation). 0 or unset → treat as 1.0 in the score provider.
+	PatternQuality float64
 }
 
 // MoveUSDT returns |moveFrac| * mark * qty (USDT notional of the detected move).

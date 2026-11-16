@@ -306,6 +306,7 @@ func (s *MacroEventScalp) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sig
 		"side", side, "reason", reason, "elapsed_sec", int(win.Elapsed.Seconds()),
 		"cal", s.calSource)
 
+	eventKey := macroEventKey(win.Event.Kind)
 	return []Signal{{
 		Symbol:    m.Symbol,
 		Side:      side,
@@ -314,6 +315,8 @@ func (s *MacroEventScalp) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sig
 		Reason:    fullReason,
 		MoveFrac:  moveFrac,
 		MoveKnown: moveKnown,
+		Horizon:   "event",
+		EventKey:  eventKey,
 	}}, nil
 }
 
@@ -597,6 +600,26 @@ func macroHeadlineBias(headlines []string, kind macrocal.Kind) (dir int, hit str
 		return -1, strings.Join(hitParts, ",")
 	}
 	return 0, strings.Join(hitParts, ",")
+}
+
+// macroEventKey maps calendar Kind → scorable-signal-events catalog id.
+func macroEventKey(kind macrocal.Kind) string {
+	switch kind {
+	case macrocal.KindCPI:
+		return "macro.cpi_window"
+	case macrocal.KindNFP:
+		return "macro.nfp_window"
+	case macrocal.KindFOMC:
+		return "macro.fomc_window"
+	case macrocal.KindPPI:
+		return "macro.ppi_window"
+	case macrocal.KindPCE:
+		return "macro.pce_window"
+	case macrocal.KindFedSpeech:
+		return "macro.fed_speech_window"
+	default:
+		return "macro.other_window"
+	}
 }
 
 func macroKindKeywords(kind macrocal.Kind) []string {

@@ -167,9 +167,11 @@ func (s *SuperTrend) OnKline(_ context.Context, k exchange.Kline) ([]Signal, err
 	s.lastFire[k.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "supertrend.flip_long"
 	reason := fmt.Sprintf("supertrend flip long st=%.4f close=%.4f atrPeriod=%d mult=%.1f", st, c, s.cfg.ATRPeriod, s.cfg.Multiplier)
 	if dir < 0 {
 		side = exchange.SideSell
+		eventKey = "supertrend.flip_short"
 		reason = fmt.Sprintf("supertrend flip short st=%.4f close=%.4f atrPeriod=%d mult=%.1f", st, c, s.cfg.ATRPeriod, s.cfg.Multiplier)
 	}
 	moveFrac := 0.0
@@ -179,6 +181,10 @@ func (s *SuperTrend) OnKline(_ context.Context, k exchange.Kline) ([]Signal, err
 	if moveFrac < 0.0003 {
 		moveFrac = 0.0003
 	}
+	horizon := "1m"
+	if k.Interval != "" {
+		horizon = string(k.Interval)
+	}
 	return []Signal{{
 		Symbol:    k.Symbol,
 		Side:      side,
@@ -187,6 +193,8 @@ func (s *SuperTrend) OnKline(_ context.Context, k exchange.Kline) ([]Signal, err
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   horizon,
+		EventKey:  eventKey,
 	}}, nil
 }
 

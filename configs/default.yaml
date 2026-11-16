@@ -1,8 +1,9 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.33.1 equity-null-restore (2026-11-14): reject NUL/corrupt latest_equity; fall back to
-#   equity.jsonl; atomic latest write+heal. No trading-lever changes. Still PAPER.
-# Prior: 0.33.0 loss-cap-dual-guard; 0.32.0 us-index-three; 0.31.0 gate-cfd.
+# v0.34.0 direction-score-gate (2026-11-16): global one-direction gate + score displace.
+#   Same dir stack OK; opposite needs higher ScoreProvider score to force-close then open.
+#   Default SimpleScoreProvider (research tiers A>B>C; invert demoted). Still PAPER.
+# Prior: 0.33.1 equity-null-restore; 0.33.0 loss-cap-dual-guard; 0.32.0 us-index-three.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -74,6 +75,102 @@ exchange:
 # Future: auto-list from rolling review stats; first pass = static autopsy list.
 execution:
   invert_signal: false       # true = flip ALL strategies (side + mirror TP/SL)
+  # Global one-direction gate (default ON). Docs: direction-score-gate-2026-11-16.md
+  # Score = class_weight × strength_bps × invert_mult × regime_mult × notional_mult
+  # (+ optional ScoreModifier hooks later: stretch / rolling accuracy).
+  direction_gate:
+    enabled: true
+    held_aggregate: max      # max | sum of opposing open-leg *event* scores
+    invert_penalty: 0.55     # Tier D — demote invert_signals books for displace
+    notional_weight: 0       # 0 = ignore size; else score*=(1+w*notional/1000)
+    regime_align_bonus: 1.10
+    regime_misalign_mult: 0.95
+    default_weight: 1.0
+    default_horizon: 1m
+    # Score is per SIGNAL EVENT (not strategy identity alone):
+    #   class × timeframe(horizon) × event_weight × strength × quality × invert × regime × notional
+    # Same strategy can fire 5m (low) vs 4h (high) — see direction-score-gate doc.
+    # Catalog EventKey multipliers (docs/scorable-signal-events-2026-11-16.md).
+    # Relative: high≈1.15 mid≈1.00 mid-low≈0.95 low-mid≈0.90 low≈0.85 (invert still ×invert_penalty).
+    event_weights:
+      supertrend.flip_long: 1.15
+      supertrend.flip_short: 1.15
+      donchian.break_high: 1.15
+      donchian.break_low: 1.15
+      range.break_high: 1.12
+      range.break_low: 1.12
+      ma.golden_cross: 1.00
+      ma.death_cross: 1.00
+      ema.golden_cross: 1.00
+      ema.death_cross: 1.00
+      macd.golden_cross: 1.00
+      macd.death_cross: 1.00
+      us_session.rth_lead_long: 1.00
+      us_session.rth_lead_short: 1.00
+      macro.fomc_window: 1.05
+      macro.cpi_window: 1.00
+      macro.nfp_window: 1.00
+      macro.fed_speech_window: 1.00
+      macro.ppi_window: 0.95
+      macro.pce_window: 0.95
+      macro.other_window: 0.90
+      poly.news_poly_aligned: 1.00
+      str.open_impulse_fade: 0.90
+      overnight.rth_close_fade: 0.90
+      overnight.next_day_fade: 0.90
+      overnight.weekend_fade: 0.90
+      boll.touch_lower_fade: 0.90
+      boll.touch_upper_fade: 0.90
+      rsi.extreme_oversold: 0.90
+      rsi.extreme_overbought: 0.90
+      mr.mark_stretch_long: 0.85
+      mr.mark_stretch_short: 0.85
+      tick.momentum_burst_up: 0.85
+      tick.momentum_burst_down: 0.85
+    timeframe_weights:
+      tick: 0.55
+      1m: 0.70
+      5m: 0.85
+      15m: 0.95
+      1h: 1.10
+      4h: 1.35
+      1d: 1.55
+      event: 1.00
+      default: 0.80
+    # Fallback Horizon when Signal.Horizon empty (strategies may override per event).
+    strategy_horizons:
+      tick_momentum: tick
+      ma_crossover: 1m
+      ema_cross: 1m
+      macd_cross: 1m
+      supertrend: 1m
+      donchian_breakout: 1m
+      range_breakout: 1m
+      bollinger_bounce: 1m
+      mean_reversion: 1m
+      rsi_reversion: 1m
+      poly_news: event
+      macro_event_scalp: event
+      us_session_track: 15m
+      short_term_reversal: 15m
+      overnight_fade: 1d
+    # Research tiers A>B>C BASE only (see docs/direction-score-research-2026-11-16.md).
+    class_weights:
+      supertrend: 1.40
+      donchian_breakout: 1.35
+      range_breakout: 1.30
+      ma_crossover: 1.10
+      ema_cross: 1.10
+      us_session_track: 1.10
+      macd_cross: 1.05
+      macro_event_scalp: 1.05
+      poly_news: 1.00
+      short_term_reversal: 0.90
+      overnight_fade: 0.90
+      bollinger_bounce: 0.85
+      mean_reversion: 0.80
+      rsi_reversion: 0.80
+      tick_momentum: 0.75
 
 paper:
   # Each enabled strategy gets its own paper book with this initial equity

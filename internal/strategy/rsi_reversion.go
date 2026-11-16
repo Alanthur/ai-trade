@@ -188,10 +188,12 @@ func (s *RSIReversion) OnKline(_ context.Context, k exchange.Kline) ([]Signal, e
 	s.lastFire[k.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "rsi.extreme_oversold"
 	dev := s.cfg.Oversold - rsi
 	reason := fmt.Sprintf("rsi reversion long rsi=%.2f oversold=%.0f close=%.4f", rsi, s.cfg.Oversold, closePx)
 	if dir < 0 {
 		side = exchange.SideSell
+		eventKey = "rsi.extreme_overbought"
 		dev = rsi - s.cfg.Overbought
 		reason = fmt.Sprintf("rsi reversion short rsi=%.2f overbought=%.0f close=%.4f", rsi, s.cfg.Overbought, closePx)
 	}
@@ -208,6 +210,8 @@ func (s *RSIReversion) OnKline(_ context.Context, k exchange.Kline) ([]Signal, e
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "1m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

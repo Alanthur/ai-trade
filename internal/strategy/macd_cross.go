@@ -177,9 +177,11 @@ func (s *MACDCross) OnKline(_ context.Context, k exchange.Kline) ([]Signal, erro
 
 	s.lastFire[k.Symbol] = now
 	side := exchange.SideBuy
+	eventKey := "macd.golden_cross"
 	reason := fmt.Sprintf("macd golden cross macd=%.6f signal=%.6f hist=%.6f close=%.4f", macd, sig, histogram, closePx)
 	if rel < 0 {
 		side = exchange.SideSell
+		eventKey = "macd.death_cross"
 		reason = fmt.Sprintf("macd death cross macd=%.6f signal=%.6f hist=%.6f close=%.4f", macd, sig, histogram, closePx)
 	}
 	moveFrac := 0.0
@@ -189,6 +191,10 @@ func (s *MACDCross) OnKline(_ context.Context, k exchange.Kline) ([]Signal, erro
 			moveFrac = math.Abs(histogram) / closePx
 		}
 	}
+	horizon := "1m"
+	if k.Interval != "" {
+		horizon = string(k.Interval)
+	}
 	return []Signal{{
 		Symbol:    k.Symbol,
 		Side:      side,
@@ -197,6 +203,8 @@ func (s *MACDCross) OnKline(_ context.Context, k exchange.Kline) ([]Signal, erro
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   horizon, // event TF — same MACD can later emit 5m vs 4h with different scores
+		EventKey:  eventKey,
 	}}, nil
 }
 

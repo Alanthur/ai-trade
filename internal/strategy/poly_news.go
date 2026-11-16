@@ -92,6 +92,8 @@ func (s *PolyNews) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signal, er
 		Leverage:  s.cfg.Leverage,
 		Reason:    reason,
 		MoveKnown: false,
+		Horizon:   "event",
+		EventKey:  "poly.news_poly_aligned",
 	}}, nil
 }
 

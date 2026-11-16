@@ -160,9 +160,11 @@ func (s *MeanReversion) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 	s.lastFire[m.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "mr.mark_stretch_long"
 	reason := fmt.Sprintf("mean revert long mark=%.4f mean=%.4f dev=%.2f bps regime=%s", px, mean, bps, reg)
 	if dir < 0 {
 		side = exchange.SideSell
+		eventKey = "mr.mark_stretch_short"
 		reason = fmt.Sprintf("mean revert short mark=%.4f mean=%.4f dev=%.2f bps regime=%s", px, mean, bps, reg)
 	}
 	return []Signal{{
@@ -173,6 +175,8 @@ func (s *MeanReversion) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 		Reason:    reason,
 		MoveFrac:  BPSToFrac(math.Abs(bps)),
 		MoveKnown: true,
+		Horizon:   "1m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

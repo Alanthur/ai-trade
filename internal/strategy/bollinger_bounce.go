@@ -172,9 +172,11 @@ func (s *BollingerBounce) OnKline(_ context.Context, k exchange.Kline) ([]Signal
 	s.lastFire[k.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "boll.touch_lower_fade"
 	reason := fmt.Sprintf("boll bounce long close=%.4f lower=%.4f mid=%.4f bw=%.4f", closePx, lower, mid, bw)
 	if dir < 0 {
 		side = exchange.SideSell
+		eventKey = "boll.touch_upper_fade"
 		reason = fmt.Sprintf("boll bounce short close=%.4f upper=%.4f mid=%.4f bw=%.4f", closePx, upper, mid, bw)
 	}
 	moveFrac := math.Abs(dist) / closePx
@@ -186,6 +188,8 @@ func (s *BollingerBounce) OnKline(_ context.Context, k exchange.Kline) ([]Signal
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "1m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

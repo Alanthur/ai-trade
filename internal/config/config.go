@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.33.1-equity-null-restore"
+const Version = "0.34.0-direction-score-gate"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -76,6 +76,281 @@ type ExecutionConfig struct {
 	// InvertSignal flips open side (buy↔sell) and mirrors TP/SL for EVERY strategy.
 	// Prefer per-strategy invert_signals for selective loser-as-contrarian mode.
 	InvertSignal bool `yaml:"invert_signal"`
+	// DirectionGate enforces one net open direction across all strategy books.
+	// Same-direction opens stack; opposite opens compare scores (displace or reject).
+	DirectionGate DirectionGateConfig `yaml:"direction_gate"`
+}
+
+// DirectionGateConfig is the global one-direction / score-displace gate (default ON).
+// See docs/direction-score-gate-2026-11-16.md and docs/direction-score-research-2026-11-16.md.
+type DirectionGateConfig struct {
+	// Enabled master latch (default true). false → legacy multi-direction books allowed.
+	Enabled *bool `yaml:"enabled"`
+	// HeldAggregate how to combine scores of currently held opposing legs: "max" (default) or "sum".
+	HeldAggregate string `yaml:"held_aggregate"`
+	// InvertPenalty multiplies score for invert_signals books (Tier D; default 0.55).
+	InvertPenalty float64 `yaml:"invert_penalty"`
+	// NotionalWeight optional size term: score *= (1 + notional_weight * notional_usdt/1000). 0 = ignore size.
+	NotionalWeight float64 `yaml:"notional_weight"`
+	// RegimeAlignBonus multiplies when strategy class matches current regime (default 1.10).
+	RegimeAlignBonus float64 `yaml:"regime_align_bonus"`
+	// RegimeMisalignMult multiplies when strategy class mismatches regime (default 0.95).
+	RegimeMisalignMult float64 `yaml:"regime_misalign_mult"`
+	// ClassWeights per-strategy base multipliers (research tiers A>B>C). Missing → DefaultWeight.
+	// These are BASE tiers only — final event score also multiplies timeframe + modifiers.
+	ClassWeights map[string]float64 `yaml:"class_weights"`
+	// DefaultWeight used when strategy id absent from ClassWeights (default 1.0).
+	DefaultWeight float64 `yaml:"default_weight"`
+	// TimeframeWeights map horizon labels → multipliers (5m < 1h < 4h < 1d).
+	// Event score uses the signal's Horizon (per event), not a fixed strategy attribute.
+	TimeframeWeights map[string]float64 `yaml:"timeframe_weights"`
+	// StrategyHorizons default Horizon when Signal.Horizon is empty (strategy id → label).
+	StrategyHorizons map[string]string `yaml:"strategy_horizons"`
+	// DefaultHorizon used when both Signal.Horizon and StrategyHorizons miss (default "1m").
+	DefaultHorizon string `yaml:"default_horizon"`
+	// EventWeights optional per-event-key multipliers (catalog keys from scorable-signal-events).
+	// Missing key → 1.0. Lets future catalogs boost/cut specific trigger events without code changes.
+	EventWeights map[string]float64 `yaml:"event_weights"`
+}
+
+// DirectionGateEnabled reports whether the global one-direction gate is on (default true).
+func (d DirectionGateConfig) DirectionGateEnabled() bool {
+	if d.Enabled == nil {
+		return true
+	}
+	return *d.Enabled
+}
+
+// HeldAggregateMode returns "max" or "sum" (default max).
+func (d DirectionGateConfig) HeldAggregateMode() string {
+	switch strings.ToLower(strings.TrimSpace(d.HeldAggregate)) {
+	case "sum":
+		return "sum"
+	default:
+		return "max"
+	}
+}
+
+// InvertPenaltyOrDefault returns the invert demotion multiplier (default 0.55).
+func (d DirectionGateConfig) InvertPenaltyOrDefault() float64 {
+	if d.InvertPenalty <= 0 {
+		return 0.55
+	}
+	return d.InvertPenalty
+}
+
+// RegimeAlignBonusOrDefault returns the regime-align multiplier (default 1.10).
+func (d DirectionGateConfig) RegimeAlignBonusOrDefault() float64 {
+	if d.RegimeAlignBonus <= 0 {
+		return 1.10
+	}
+	return d.RegimeAlignBonus
+}
+
+// RegimeMisalignMultOrDefault returns the regime-misalign multiplier (default 0.95).
+func (d DirectionGateConfig) RegimeMisalignMultOrDefault() float64 {
+	if d.RegimeMisalignMult <= 0 {
+		return 0.95
+	}
+	return d.RegimeMisalignMult
+}
+
+// DefaultWeightOrDefault returns the fallback class weight (default 1.0).
+func (d DirectionGateConfig) DefaultWeightOrDefault() float64 {
+	if d.DefaultWeight <= 0 {
+		return 1.0
+	}
+	return d.DefaultWeight
+}
+
+// ClassWeightFor returns the configured class weight for a strategy id.
+func (d DirectionGateConfig) ClassWeightFor(strategyID string) float64 {
+	if d.ClassWeights != nil {
+		if w, ok := d.ClassWeights[strategyID]; ok && w > 0 {
+			return w
+		}
+	}
+	return d.DefaultWeightOrDefault()
+}
+
+// TimeframeWeightFor returns the horizon multiplier (default 0.80 when unknown).
+func (d DirectionGateConfig) TimeframeWeightFor(horizon string) float64 {
+	h := NormalizeHorizon(horizon)
+	if d.TimeframeWeights != nil {
+		if w, ok := d.TimeframeWeights[h]; ok && w > 0 {
+			return w
+		}
+		if w, ok := d.TimeframeWeights["default"]; ok && w > 0 {
+			return w
+		}
+	}
+	if w, ok := DefaultTimeframeWeights()[h]; ok {
+		return w
+	}
+	return 0.80
+}
+
+// ResolveHorizon picks Signal.Horizon, else strategy default, else DefaultHorizon.
+func (d DirectionGateConfig) ResolveHorizon(strategyID, signalHorizon string) string {
+	if h := NormalizeHorizon(signalHorizon); h != "" && h != "default" {
+		return h
+	}
+	if d.StrategyHorizons != nil {
+		if h := NormalizeHorizon(d.StrategyHorizons[strategyID]); h != "" {
+			return h
+		}
+	}
+	if h := NormalizeHorizon(d.DefaultHorizon); h != "" {
+		return h
+	}
+	return "1m"
+}
+
+// ResolveEventKey returns Signal.EventKey or "<strategy>/<horizon>".
+func (d DirectionGateConfig) ResolveEventKey(strategyID, signalEventKey, horizon string) string {
+	if k := strings.TrimSpace(signalEventKey); k != "" {
+		return k
+	}
+	h := d.ResolveHorizon(strategyID, horizon)
+	return strategyID + "/" + h
+}
+
+// EventWeightFor returns catalog event multiplier (default 1.0).
+func (d DirectionGateConfig) EventWeightFor(eventKey string) float64 {
+	if d.EventWeights == nil || strings.TrimSpace(eventKey) == "" {
+		return 1.0
+	}
+	if w, ok := d.EventWeights[eventKey]; ok && w > 0 {
+		return w
+	}
+	return 1.0
+}
+
+// NormalizeHorizon lowercases and trims a horizon label.
+func NormalizeHorizon(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+// DefaultDirectionGateWeights returns research-tier A/B/C base weights (invert via InvertPenalty).
+// These are bases only — each open event multiplies by its own timeframe/horizon weight.
+func DefaultDirectionGateWeights() map[string]float64 {
+	return map[string]float64{
+		// Tier A — trend / breakout (co-moving BTC/ETH/index directional judgment)
+		"supertrend":        1.40,
+		"donchian_breakout": 1.35,
+		"range_breakout":    1.30,
+		// Tier B — momentum / event
+		"ma_crossover":      1.10,
+		"ema_cross":         1.10,
+		"us_session_track":  1.10,
+		"macd_cross":        1.05,
+		"macro_event_scalp": 1.05,
+		"poly_news":         1.00,
+		// Tier C — MR / short-horizon / fade (weak portfolio displacers)
+		"short_term_reversal": 0.90,
+		"overnight_fade":      0.90,
+		"bollinger_bounce":    0.85,
+		"mean_reversion":      0.80,
+		"rsi_reversion":       0.80,
+		"tick_momentum":      0.75,
+	}
+}
+
+// DefaultTimeframeWeights: shorter horizons weigh less for portfolio displacement
+// (5m < 1h < 4h < 1d). Tunable via YAML.
+func DefaultTimeframeWeights() map[string]float64 {
+	return map[string]float64{
+		"tick":    0.55,
+		"1m":      0.70,
+		"5m":      0.85,
+		"15m":     0.95,
+		"1h":      1.10,
+		"4h":      1.35,
+		"1d":      1.55,
+		"event":   1.00,
+		"default": 0.80,
+	}
+}
+
+// DefaultStrategyHorizons maps strategy id → default Signal horizon when unset.
+func DefaultStrategyHorizons() map[string]string {
+	return map[string]string{
+		"tick_momentum":       "tick",
+		"ma_crossover":        "1m",
+		"ema_cross":           "1m",
+		"macd_cross":          "1m",
+		"supertrend":          "1m",
+		"donchian_breakout":   "1m",
+		"range_breakout":      "1m",
+		"bollinger_bounce":    "1m",
+		"mean_reversion":      "1m",
+		"rsi_reversion":       "1m",
+		"poly_news":           "event",
+		"macro_event_scalp":   "event",
+		"us_session_track":    "15m",
+		"short_term_reversal": "15m",
+		"overnight_fade":      "1d",
+	}
+}
+
+// DefaultEventWeights returns Phase-1 catalog event_id multipliers
+// (docs/scorable-signal-events-2026-11-16.md relative bands).
+func DefaultEventWeights() map[string]float64 {
+	return map[string]float64{
+		"supertrend.flip_long":       1.15,
+		"supertrend.flip_short":      1.15,
+		"donchian.break_high":        1.15,
+		"donchian.break_low":         1.15,
+		"range.break_high":           1.12,
+		"range.break_low":            1.12,
+		"ma.golden_cross":            1.00,
+		"ma.death_cross":             1.00,
+		"ema.golden_cross":           1.00,
+		"ema.death_cross":            1.00,
+		"macd.golden_cross":          1.00,
+		"macd.death_cross":           1.00,
+		"us_session.rth_lead_long":   1.00,
+		"us_session.rth_lead_short":  1.00,
+		"macro.fomc_window":          1.05,
+		"macro.cpi_window":           1.00,
+		"macro.nfp_window":           1.00,
+		"macro.fed_speech_window":    1.00,
+		"macro.ppi_window":           0.95,
+		"macro.pce_window":           0.95,
+		"macro.other_window":         0.90,
+		"poly.news_poly_aligned":     1.00,
+		"str.open_impulse_fade":      0.90,
+		"overnight.rth_close_fade":   0.90,
+		"overnight.next_day_fade":    0.90,
+		"overnight.weekend_fade":     0.90,
+		"boll.touch_lower_fade":      0.90,
+		"boll.touch_upper_fade":      0.90,
+		"rsi.extreme_oversold":       0.90,
+		"rsi.extreme_overbought":     0.90,
+		"mr.mark_stretch_long":       0.85,
+		"mr.mark_stretch_short":      0.85,
+		"tick.momentum_burst_up":     0.85,
+		"tick.momentum_burst_down":   0.85,
+	}
+}
+
+// defaultDirectionGate returns the ON-by-default global direction gate.
+func defaultDirectionGate() DirectionGateConfig {
+	on := true
+	return DirectionGateConfig{
+		Enabled:            &on,
+		HeldAggregate:      "max",
+		InvertPenalty:      0.55,
+		NotionalWeight:     0,
+		RegimeAlignBonus:   1.10,
+		RegimeMisalignMult: 0.95,
+		ClassWeights:       DefaultDirectionGateWeights(),
+		DefaultWeight:      1.0,
+		TimeframeWeights:   DefaultTimeframeWeights(),
+		StrategyHorizons:   DefaultStrategyHorizons(),
+		DefaultHorizon:     "1m",
+		EventWeights:       DefaultEventWeights(),
+	}
 }
 
 // ExchangeConfig controls paper vs live order routing across pluggable venues.
@@ -861,7 +1136,11 @@ func Default() Root {
 		Market:     MarketConfig{ID: "binance_usdm_mainnet_public"},
 		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "DIAUSDT"},
 		SymbolSets: BuiltinSymbolSets(),
-		Exchange:   defaultExchange(),
+		Exchange:  defaultExchange(),
+		Execution: ExecutionConfig{
+			InvertSignal:  false,
+			DirectionGate: defaultDirectionGate(),
+		},
 		Paper: PaperConfig{
 			InitialEquityUSDT:           500,
 			MaxLeverage:                 100,
@@ -1322,9 +1601,85 @@ func mergeRoot(base, overlay Root) Root {
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
 	out.Telegram = mergeTelegram(out.Telegram, overlay.Telegram)
+	out.Execution = mergeExecution(out.Execution, overlay.Execution)
+	return out
+}
+
+func mergeExecution(base, overlay ExecutionConfig) ExecutionConfig {
+	out := base
 	// InvertSignal is bool; honor explicit true from overlay (default remains false).
-	if overlay.Execution.InvertSignal {
-		out.Execution.InvertSignal = true
+	if overlay.InvertSignal {
+		out.InvertSignal = true
+	}
+	out.DirectionGate = mergeDirectionGate(out.DirectionGate, overlay.DirectionGate)
+	return out
+}
+
+func mergeDirectionGate(base, overlay DirectionGateConfig) DirectionGateConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if strings.TrimSpace(overlay.HeldAggregate) != "" {
+		out.HeldAggregate = overlay.HeldAggregate
+	}
+	if overlay.InvertPenalty > 0 {
+		out.InvertPenalty = overlay.InvertPenalty
+	}
+	if overlay.NotionalWeight != 0 {
+		out.NotionalWeight = overlay.NotionalWeight
+	}
+	if overlay.RegimeAlignBonus > 0 {
+		out.RegimeAlignBonus = overlay.RegimeAlignBonus
+	}
+	if overlay.RegimeMisalignMult > 0 {
+		out.RegimeMisalignMult = overlay.RegimeMisalignMult
+	}
+	if overlay.DefaultWeight > 0 {
+		out.DefaultWeight = overlay.DefaultWeight
+	}
+	if len(overlay.ClassWeights) > 0 {
+		if out.ClassWeights == nil {
+			out.ClassWeights = map[string]float64{}
+		}
+		for k, v := range overlay.ClassWeights {
+			if v > 0 {
+				out.ClassWeights[k] = v
+			}
+		}
+	}
+	if len(overlay.TimeframeWeights) > 0 {
+		if out.TimeframeWeights == nil {
+			out.TimeframeWeights = map[string]float64{}
+		}
+		for k, v := range overlay.TimeframeWeights {
+			if v > 0 {
+				out.TimeframeWeights[k] = v
+			}
+		}
+	}
+	if len(overlay.StrategyHorizons) > 0 {
+		if out.StrategyHorizons == nil {
+			out.StrategyHorizons = map[string]string{}
+		}
+		for k, v := range overlay.StrategyHorizons {
+			if strings.TrimSpace(v) != "" {
+				out.StrategyHorizons[k] = v
+			}
+		}
+	}
+	if strings.TrimSpace(overlay.DefaultHorizon) != "" {
+		out.DefaultHorizon = overlay.DefaultHorizon
+	}
+	if len(overlay.EventWeights) > 0 {
+		if out.EventWeights == nil {
+			out.EventWeights = map[string]float64{}
+		}
+		for k, v := range overlay.EventWeights {
+			if v > 0 {
+				out.EventWeights[k] = v
+			}
+		}
 	}
 	return out
 }
@@ -1723,6 +2078,69 @@ func applyDefaults(cfg *Root) {
 	applyUSEquityDefaults(&cfg.USEquity)
 	applyRegimeDefaults(&cfg.Regime)
 	applyTelegramDefaults(&cfg.Telegram)
+	applyDirectionGateDefaults(&cfg.Execution.DirectionGate)
+}
+
+func applyDirectionGateDefaults(d *DirectionGateConfig) {
+	def := defaultDirectionGate()
+	if d.Enabled == nil {
+		d.Enabled = def.Enabled
+	}
+	if strings.TrimSpace(d.HeldAggregate) == "" {
+		d.HeldAggregate = def.HeldAggregate
+	}
+	if d.InvertPenalty <= 0 {
+		d.InvertPenalty = def.InvertPenalty
+	}
+	if d.RegimeAlignBonus <= 0 {
+		d.RegimeAlignBonus = def.RegimeAlignBonus
+	}
+	if d.RegimeMisalignMult <= 0 {
+		d.RegimeMisalignMult = def.RegimeMisalignMult
+	}
+	if d.DefaultWeight <= 0 {
+		d.DefaultWeight = def.DefaultWeight
+	}
+	if d.ClassWeights == nil {
+		d.ClassWeights = DefaultDirectionGateWeights()
+	} else {
+		// Fill missing strategy ids from research defaults; keep explicit YAML overrides.
+		for k, v := range DefaultDirectionGateWeights() {
+			if _, ok := d.ClassWeights[k]; !ok {
+				d.ClassWeights[k] = v
+			}
+		}
+	}
+	if d.TimeframeWeights == nil {
+		d.TimeframeWeights = DefaultTimeframeWeights()
+	} else {
+		for k, v := range DefaultTimeframeWeights() {
+			if _, ok := d.TimeframeWeights[k]; !ok {
+				d.TimeframeWeights[k] = v
+			}
+		}
+	}
+	if d.StrategyHorizons == nil {
+		d.StrategyHorizons = DefaultStrategyHorizons()
+	} else {
+		for k, v := range DefaultStrategyHorizons() {
+			if _, ok := d.StrategyHorizons[k]; !ok {
+				d.StrategyHorizons[k] = v
+			}
+		}
+	}
+	if strings.TrimSpace(d.DefaultHorizon) == "" {
+		d.DefaultHorizon = "1m"
+	}
+	if d.EventWeights == nil {
+		d.EventWeights = DefaultEventWeights()
+	} else {
+		for k, v := range DefaultEventWeights() {
+			if _, ok := d.EventWeights[k]; !ok {
+				d.EventWeights[k] = v
+			}
+		}
+	}
 }
 
 func applyTelegramDefaults(t *TelegramConfig) {

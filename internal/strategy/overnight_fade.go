@@ -533,6 +533,21 @@ func (s *OvernightFade) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 		"overnight_fade fade mode=%s prior=%+.1fbps src=%s source_day=%s friday=%v arm_day=%s → %s",
 		mode, s.armBPS, s.armSource, s.armSourceDay, s.armFriday, s.armDay, side)
 
+	eventKey := "overnight.next_day_fade"
+	switch mode {
+	case "rth_close":
+		eventKey = "overnight.rth_close_fade"
+	case "next_day":
+		if s.armFriday {
+			eventKey = "overnight.weekend_fade"
+		} else {
+			eventKey = "overnight.next_day_fade"
+		}
+	}
+	if s.isWeekendLocal(now) && mode != "rth_close" {
+		eventKey = "overnight.weekend_fade"
+	}
+
 	return []Signal{{
 		Symbol:    m.Symbol,
 		Side:      side,
@@ -541,6 +556,8 @@ func (s *OvernightFade) OnMark(_ context.Context, m exchange.MarkPrice) ([]Signa
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "1d",
+		EventKey:  eventKey,
 	}}, nil
 }
 

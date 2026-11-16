@@ -133,8 +133,10 @@ func (s *USSessionTrack) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sign
 	}
 
 	side := exchange.SideBuy
+	eventKey := "us_session.rth_lead_long"
 	if bias == usstock.BiasShort {
 		side = exchange.SideSell
+		eventKey = "us_session.rth_lead_short"
 	}
 	absBPS := math.Abs(s.lead.AvgReturnBPS)
 	moveFrac := absBPS / 10000
@@ -164,6 +166,8 @@ func (s *USSessionTrack) OnMark(_ context.Context, m exchange.MarkPrice) ([]Sign
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "15m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

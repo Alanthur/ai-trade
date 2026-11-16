@@ -164,6 +164,12 @@ type App struct {
 	// openAt tracks first open time per strategy+symbol for hold duration on close.
 	openAtMu sync.Mutex
 	openAt   map[string]time.Time
+
+	// Direction-gate open scores (strategy|symbol → score at open). Cleared on close / auto-reset.
+	openScoreMu sync.Mutex
+	openScores  map[string]float64
+	// dirScore is the pluggable ScoreProvider (default SimpleScoreProvider; Composite hooks OK).
+	dirScore ScoreProvider
 }
 
 // New builds a daemon App (does not start I/O).
@@ -405,6 +411,13 @@ func New(opts Options) (*App, error) {
 		funding:         make(map[exchange.Symbol]float64),
 		tg:              notify.New(cfg.Telegram, log),
 		openAt:          make(map[string]time.Time),
+		openScores:      make(map[string]float64),
+		dirScore: CompositeScoreProvider{
+			Base: SimpleScoreProvider{Gate: cfg.Execution.DirectionGate},
+			// Phase-1: no situational modifiers. Register ScoreModifier here later
+			// (stretch / rolling accuracy) without rewriting the gate.
+			Modifiers: nil,
+		},
 	}
 	if opts.SmokeAutoTrade {
 		app.takeProfitBPS = 0
@@ -716,6 +729,13 @@ func (a *App) Run(ctx context.Context) error {
 		fmt.Printf("invert_signals=ALL (execution.invert_signal=true; flip side; mirror TP/SL)\n")
 	} else {
 		fmt.Printf("invert_signals=none\n")
+	}
+	dg := a.cfg.Execution.DirectionGate
+	if dg.DirectionGateEnabled() {
+		fmt.Printf("direction_gate=ON aggregate=%s invert_penalty=%.2f notional_weight=%.2f (one net direction; reverse needs higher score to displace)\n",
+			dg.HeldAggregateMode(), dg.InvertPenaltyOrDefault(), dg.NotionalWeight)
+	} else {
+		fmt.Printf("direction_gate=OFF (cross-book opposing opens allowed)\n")
 	}
 
 	if a.opts.SmokeSignals {
@@ -1069,6 +1089,24 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 			continue
 		}
 		sig = sized
+		if !sig.ReduceOnly && a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
+			dec := a.evaluateDirectionGate(b, sig)
+			if dec.Reject {
+				a.log.Info("skip open: direction_gate score too low",
+					"strategy", b.id,
+					"symbol", sig.Symbol,
+					"side", sig.Side,
+					"new_score", fmt.Sprintf("%.4f", dec.NewScore),
+					"new_detail", dec.NewDetail,
+					"held_aggregate", dec.HeldAggregate,
+					"held_score", fmt.Sprintf("%.4f", dec.HeldScore),
+					"opposing", len(dec.Opposing),
+					"reason", dec.RejectReason,
+					"signal_reason", sig.Reason,
+				)
+				continue
+			}
+		}
 		if err := a.executeSignal(ctx, b, sig); err != nil {
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 			a.noteOpenBlock(err)
@@ -1375,6 +1413,30 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		return nil
 	}
 
+	var openScore float64
+	var openDetail string
+	if a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
+		dirDec := a.evaluateDirectionGate(b, sig)
+		openScore, openDetail = dirDec.NewScore, dirDec.NewDetail
+		if dirDec.Reject {
+			return fmt.Errorf("direction_gate: %s", dirDec.RejectReason)
+		}
+		if len(dirDec.Opposing) > 0 {
+			if err := a.displaceOpposingLocked(ctx, b, sig, dirDec); err != nil {
+				a.log.Warn("direction_gate displace failed; rejecting new open",
+					"strategy", b.id, "symbol", sym, "side", sig.Side,
+					"new_score", fmt.Sprintf("%.4f", dirDec.NewScore),
+					"held_score", fmt.Sprintf("%.4f", dirDec.HeldScore),
+					"err", err)
+				return err
+			}
+		}
+	} else {
+		// Gate off / smoke: still record a score so a later enable has baselines.
+		sc := a.scoreSignal(b, sig)
+		openScore, openDetail = sc.Score, sc.Formula
+	}
+
 	ack, err := b.router.Place(ctx, exchange.OrderRequest{
 		Symbol:   sym,
 		Side:     sig.Side,
@@ -1388,6 +1450,14 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 	}
 	a.orderCount.Add(1)
 	a.logTrade(b.id, ack, sig.Reason)
+	if openScore > 0 {
+		a.rememberOpenScore(b.id, sym, openScore)
+		a.log.Info("direction_gate open score recorded",
+			"strategy", b.id, "symbol", sym, "side", sig.Side,
+			"score", fmt.Sprintf("%.4f", openScore),
+			"detail", openDetail,
+		)
+	}
 	return nil
 }
 
@@ -1778,11 +1848,15 @@ func (a *App) trackHold(strategyID string, sym exchange.Symbol, action string, n
 	case "close", "reduce":
 		opened, ok := a.openAt[key]
 		if !ok {
+			if strings.EqualFold(action, "close") {
+				a.forgetOpenScore(strategyID, sym)
+			}
 			return 0
 		}
 		hold := now.Sub(opened)
 		if strings.EqualFold(action, "close") {
 			delete(a.openAt, key)
+			a.forgetOpenScore(strategyID, sym)
 		}
 		if hold < 0 {
 			return 0

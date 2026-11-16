@@ -162,9 +162,11 @@ func (s *EMACross) OnKline(_ context.Context, k exchange.Kline) ([]Signal, error
 	s.lastFire[k.Symbol] = now
 
 	side := exchange.SideBuy
+	eventKey := "ema.golden_cross"
 	reason := fmt.Sprintf("ema golden cross fast=%.4f slow=%.4f close=%.4f", fast, slow, closePx)
 	if rel < 0 {
 		side = exchange.SideSell
+		eventKey = "ema.death_cross"
 		reason = fmt.Sprintf("ema death cross fast=%.4f slow=%.4f close=%.4f", fast, slow, closePx)
 	}
 	mid := (fast + slow) / 2
@@ -180,6 +182,8 @@ func (s *EMACross) OnKline(_ context.Context, k exchange.Kline) ([]Signal, error
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "1m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

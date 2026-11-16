@@ -217,6 +217,7 @@ func (a *App) tryAutoReset(reason string) {
 		_ = b.store.AppendEquity(b.engine.Account().Snapshot())
 	}
 	a.clearDayPnL()
+	a.clearAllOpenScores()
 	if a.pool != nil {
 		a.pool.ResetPeak()
 	}

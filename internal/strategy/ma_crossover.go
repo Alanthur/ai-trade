@@ -139,9 +139,11 @@ func (s *MACrossover) OnKline(_ context.Context, k exchange.Kline) ([]Signal, er
 	}
 
 	side := exchange.SideBuy
+	eventKey := "ma.golden_cross"
 	reason := fmt.Sprintf("golden cross fast=%.4f slow=%.4f close=%.4f regime=trend", fast, slow, closePx)
 	if rel < 0 {
 		side = exchange.SideSell
+		eventKey = "ma.death_cross"
 		reason = fmt.Sprintf("death cross fast=%.4f slow=%.4f close=%.4f regime=trend", fast, slow, closePx)
 	}
 	mid := (fast + slow) / 2
@@ -157,6 +159,8 @@ func (s *MACrossover) OnKline(_ context.Context, k exchange.Kline) ([]Signal, er
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "1m",
+		EventKey:  eventKey,
 	}}, nil
 }
 

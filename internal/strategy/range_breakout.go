@@ -170,10 +170,12 @@ func (s *RangeBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signal, 
 				s.last[k.Symbol] = dir
 				s.lastFire[k.Symbol] = now
 				side := exchange.SideBuy
+				eventKey := "range.break_high"
 				dist := c - rh
 				reason := fmt.Sprintf("range breakout high lookback=%d rangeHigh=%.4f close=%.4f regime=trend", n, rh, c)
 				if dir < 0 {
 					side = exchange.SideSell
+					eventKey = "range.break_low"
 					dist = rl - c
 					reason = fmt.Sprintf("range breakdown lookback=%d rangeLow=%.4f close=%.4f regime=trend", n, rl, c)
 				}
@@ -186,6 +188,8 @@ func (s *RangeBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signal, 
 					Reason:    reason,
 					MoveFrac:  moveFrac,
 					MoveKnown: true,
+					Horizon:   "1m",
+					EventKey:  eventKey,
 				}}
 			}
 		}

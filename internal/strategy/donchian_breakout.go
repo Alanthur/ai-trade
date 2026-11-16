@@ -166,10 +166,12 @@ func (s *DonchianBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signa
 				s.last[k.Symbol] = dir
 				s.lastFire[k.Symbol] = now
 				side := exchange.SideBuy
+				eventKey := "donchian.break_high"
 				dist := c - chHi
 				reason := fmt.Sprintf("donchian breakout high period=%d hi=%.4f close=%.4f regime=trend", n, chHi, c)
 				if dir < 0 {
 					side = exchange.SideSell
+					eventKey = "donchian.break_low"
 					dist = chLo - c
 					reason = fmt.Sprintf("donchian breakdown period=%d lo=%.4f close=%.4f regime=trend", n, chLo, c)
 				}
@@ -181,6 +183,8 @@ func (s *DonchianBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signa
 					Reason:    reason,
 					MoveFrac:  math.Abs(dist) / c,
 					MoveKnown: true,
+					Horizon:   "1m",
+					EventKey:  eventKey,
 				}}
 			}
 		}

@@ -344,6 +344,8 @@ func (s *ShortTermReversal) OnMark(_ context.Context, m exchange.MarkPrice) ([]S
 		Reason:    reason,
 		MoveFrac:  moveFrac,
 		MoveKnown: true,
+		Horizon:   "15m",
+		EventKey:  "str.open_impulse_fade",
 	}}, nil
 }
 
