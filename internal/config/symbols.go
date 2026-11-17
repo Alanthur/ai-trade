@@ -14,12 +14,12 @@ const (
 
 // BuiltinSymbolSets returns the Phase-1 named tradeable sets.
 //
-// us_index canonical symbols (shared across venues):
-//   - SPYUSDT  — S&P 500 proxy (Binance TradFi SPY; Gate CFD → US500)
-//   - QQQUSDT  — Nasdaq-100 proxy (Binance TradFi QQQ; Gate CFD → NAS100)
-//   - DIAUSDT  — Dow Jones 30 (Gate CFD → US30 only; Binance has no equity DIA TradFi)
+// us_index canonical symbols (Gate CFD only — not Binance):
+//   - SPYUSDT  — S&P 500 → Gate CFD US500
+//   - QQQUSDT  — Nasdaq-100 → Gate CFD NAS100
+//   - DIAUSDT  — Dow Jones 30 → Gate CFD US30
 //
-// Marks: SPY/QQQ from Binance public WS; DIA from Gate public CFD ticker poll.
+// Marks: SPY/QQQ/DIA from Gate public CFD ticker poll; Binance WS = BTC/ETH only.
 // Russell 2000 (IWM) stays out of scope.
 //
 // SymbolSetAll = crypto ∪ us_index — config path for indicator strategies that should

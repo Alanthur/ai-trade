@@ -8,36 +8,74 @@ import (
 	"ai-trade/internal/exchange/gate"
 )
 
-// binanceUnsupported are symbols Gate CFD can trade but Binance USDT-M TradFi cannot.
-// Dow / DIA has no equity TradFi perpetual on Binance (DIAUSDT is the Dia crypto token).
-var binanceUnsupported = map[string]struct{}{
-	"DIAUSDT": {},
-	"DIA":     {},
-	"US30":    {},
-	"US30USDT": {},
+// Venue asset-class split (2026-11-17):
+//   - Binance USDT-M: crypto BTC/ETH only
+//   - Gate: US index CFD only (SPY→US500, QQQ→NAS100, DIA→US30)
+// Crypto must not route to Gate; US indices must not route to Binance.
+
+var binanceCryptoOnly = map[string]struct{}{
+	"BTCUSDT": {},
+	"BTC":     {},
+	"ETHUSDT": {},
+	"ETH":     {},
 }
 
 // MapSymbolFor returns the venue-native contract id without needing live credentials.
 // Used by multi-venue routing (paper + live) to decide symbol support.
 func MapSymbolFor(venue string, canonical exchange.Symbol) (string, error) {
+	s := strings.ToUpper(strings.TrimSpace(string(canonical)))
+	if s == "" {
+		return "", fmt.Errorf("%s: empty symbol", NormalizeName(venue))
+	}
 	switch NormalizeName(venue) {
 	case NameBinance:
-		s := strings.ToUpper(strings.TrimSpace(string(canonical)))
-		if s == "" {
-			return "", fmt.Errorf("binance: empty symbol")
+		if gate.IsCFDSymbol(exchange.Symbol(s)) || isUSIndexAlias(s) {
+			return "", fmt.Errorf("binance: %s is US-index CFD — use Gate (US500/NAS100/US30)", s)
 		}
-		if _, no := binanceUnsupported[s]; no {
-			return "", fmt.Errorf("binance: %s has no USDT-M TradFi listing (use Gate CFD)", s)
+		switch s {
+		case "BTC":
+			return "BTCUSDT", nil
+		case "ETH":
+			return "ETHUSDT", nil
+		case "BTCUSDT", "ETHUSDT":
+			return s, nil
+		default:
+			return "", fmt.Errorf("binance: %s not enabled (BTC/ETH only)", s)
 		}
-		return s, nil
 	case NameGate:
+		if _, ok := binanceCryptoOnly[s]; ok || isGateCryptoNative(s) {
+			return "", fmt.Errorf("gate: %s is crypto — use Binance USDT-M (Gate routing is US-index CFD only)", s)
+		}
+		if !gate.IsCFDSymbol(exchange.Symbol(s)) && !isUSIndexAlias(s) {
+			return "", fmt.Errorf("gate: %s not a US-index CFD (SPY/QQQ/DIA → US500/NAS100/US30)", s)
+		}
 		return gate.MapSymbol(canonical)
 	default:
 		return "", fmt.Errorf("broker: unknown venue %q for MapSymbol", venue)
 	}
 }
 
-// SupportsSymbol reports whether venue can trade the canonical symbol.
+func isUSIndexAlias(s string) bool {
+	switch s {
+	case "SPYUSDT", "SPY", "QQQUSDT", "QQQ", "DIAUSDT", "DIA",
+		"US500", "US500USDT", "NAS100", "NAS100USDT", "US30", "US30USDT":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGateCryptoNative(s string) bool {
+	switch s {
+	case "BTC_USDT", "ETH_USDT":
+		return true
+	default:
+		return false
+	}
+}
+
+// SupportsSymbol reports whether venue can trade the canonical symbol under the
+// Binance=crypto / Gate=US-index-CFD split.
 func SupportsSymbol(venue string, canonical exchange.Symbol) bool {
 	_, err := MapSymbolFor(venue, canonical)
 	return err == nil

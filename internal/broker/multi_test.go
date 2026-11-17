@@ -47,7 +47,7 @@ func TestMultiBrokerPaperPlaceOnce(t *testing.T) {
 
 func TestMultiBrokerStrategyAllowlist(t *testing.T) {
 	marks := paper.NewMapMarks()
-	marks.Set("SPYUSDT", decimal.NewFromInt(500))
+	marks.Set("BTCUSDT", decimal.NewFromInt(50000))
 	eng := paper.NewEngine(paper.EngineConfig{
 		InitialEquity: decimal.NewFromInt(500),
 		Fees:          paper.FeeConfig{TakerRate: decimal.RequireFromString("0.0004"), SlippageBPS: decimal.NewFromInt(4)},
@@ -66,12 +66,16 @@ func TestMultiBrokerStrategyAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := mb.TargetsFor("SPYUSDT")
+	got := mb.TargetsFor("BTCUSDT")
 	if len(got) != 1 || got[0] != NameBinance {
 		t.Fatalf("targets=%v", got)
 	}
+	got = mb.TargetsFor("SPYUSDT")
+	if len(got) != 0 {
+		t.Fatalf("binance-only allow must not route SPY, got %v", got)
+	}
 	_, err = mb.Place(context.Background(), exchange.OrderRequest{
-		Symbol: "SPYUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket, Qty: "0.01", Leverage: 5,
+		Symbol: "BTCUSDT", Side: exchange.SideBuy, Type: exchange.OrderTypeMarket, Qty: "0.001", Leverage: 5,
 	})
 	if err != nil {
 		t.Fatal(err)

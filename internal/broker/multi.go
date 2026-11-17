@@ -106,7 +106,16 @@ func (b *MultiBroker) Place(ctx context.Context, req exchange.OrderRequest) (exc
 		return exchange.OrderAck{}, err
 	}
 
-	if b.mode != ModeLive {
+	// Mixed paper/live books: only fan out to venues that have a live adapter.
+	// If none of this symbol's targets are LIVE, stay on the shared paper path
+	// (e.g. BTC paper while Gate CFD US-index is LIVE, or the reverse).
+	liveTargets := make([]string, 0, len(targets))
+	for _, name := range targets {
+		if _, ok := b.live[name]; ok {
+			liveTargets = append(liveTargets, name)
+		}
+	}
+	if b.mode != ModeLive || len(liveTargets) == 0 {
 		b.log.Info("paper multi-venue route",
 			"strategy", b.strategyID(),
 			"symbol", req.Symbol,
@@ -127,14 +136,9 @@ func (b *MultiBroker) Place(ctx context.Context, req exchange.OrderRequest) (exc
 		errs     []string
 		lastLive exchange.OrderAck
 	)
-	for _, name := range targets {
+	for _, name := range liveTargets {
 		venue, ok := b.live[name]
 		if !ok {
-			b.log.Info("LIVE fan-out skip venue (scaffold / no live adapter — paper ledger already filled)",
-				"venue", name,
-				"symbol", req.Symbol,
-				"strategy", b.strategyID(),
-			)
 			continue
 		}
 		ack, err := venue.PlaceMarket(ctx, liveReq)

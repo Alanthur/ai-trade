@@ -1,9 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.34.0 direction-score-gate (2026-11-16): global one-direction gate + score displace.
-#   Same dir stack OK; opposite needs higher ScoreProvider score to force-close then open.
-#   Default SimpleScoreProvider (research tiers A>B>C; invert demoted). Still PAPER.
-# Prior: 0.33.1 equity-null-restore; 0.33.0 loss-cap-dual-guard; 0.32.0 us-index-three.
+# v0.34.2 us-index-gate-cfd (2026-11-17): Binance=BTC/ETH only; Gate CFD=SPY/QQQ/DIA only.
+#   Per-venue mode + live_trading_enabled (inherit global). Both books default PAPER.
+# Prior: 0.34.1 direction-score-gate; 0.33.1 equity-null-restore; 0.33.0 loss-cap-dual-guard.
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -23,11 +22,11 @@ symbol_sets:
     - BTCUSDT
     - ETHUSDT
   us_index:
-    # Canonical project ids. Binance TradFi: SPY/QQQ; Gate CFD: US500/NAS100/US30.
-    # DIA marks come from Gate public CFD ticker poll (Binance has no equity Dow TradFi).
-    - SPYUSDT   # S&P 500 — Binance SPY TradFi / Gate CFD US500
-    - QQQUSDT   # Nasdaq-100 — Binance QQQ TradFi / Gate CFD NAS100
-    - DIAUSDT   # Dow 30 — Gate CFD US30 only
+    # Canonical ids → Gate CFD only (not Binance): US500 / NAS100 / US30.
+    # Marks: Gate public CFD ticker poll for all three.
+    - SPYUSDT   # S&P 500 → Gate CFD US500
+    - QQQUSDT   # Nasdaq-100 → Gate CFD NAS100
+    - DIAUSDT   # Dow 30 → Gate CFD US30
   # crypto ∪ us_index — indicator strategies trade both via config (no name clone).
   all:
     - BTCUSDT
@@ -36,37 +35,41 @@ symbol_sets:
     - QQQUSDT
     - DIAUSDT
 
-# Execution venues: multi-select concurrent adapters (fan-out Place on all that support the symbol).
-# venues preferred; legacy name alone still works as a one-element list.
+# Execution venues: Binance=crypto BTC/ETH; Gate=US-index CFD. Symbol support enforces the split
+# even when a strategy lists both venues (e.g. symbol_set: all).
 # Paper: one shared ledger per strategy (venue tags in logs only — PnL/pool DD unchanged).
-# LIVE: paper gate once, then PlaceMarket fan-out to live-capable targets; partial fails are logged.
-# Safety: LIVE requires live_trading_enabled=true AND non-empty key+secret for that venue.
-# Prefer env secrets over YAML (never commit real keys).
-# mode=auto → LIVE only when latch+keys; otherwise PAPER. Keys alone without latch → PAPER (+ warn).
-# Per-venue enabled:false excludes the venue from EnabledVenues even if listed below.
-# Gate listed without keys stays PAPER (routing/mapping only) — does not force LIVE.
+# LIVE: paper gate once, then PlaceMarket only on venues that resolved LIVE for that symbol.
+# Independent paper/live per book (examples; secrets via env — never commit keys):
+#   1) crypto PAPER + US LIVE:  binance.live_trading_enabled=false; gate.live_trading_enabled=true (+ GATE keys)
+#   2) crypto LIVE + US PAPER:  binance.live_trading_enabled=true (+ BINANCE keys); gate.live_trading_enabled=false
+#   3) both LIVE:               both latches true + both key pairs
+#   4) both PAPER (default):    global + per-venue latches false / empty keys
+# Per-venue mode / live_trading_enabled override the global defaults when set.
+# Prefer env secrets over YAML. mode=auto → LIVE only when that venue's latch+keys.
 exchange:
-  venues: [binance, gate]    # concurrent; drop gate to stay binance-only
+  venues: [binance, gate]
   name: binance              # legacy single-select fallback when venues omitted
-  mode: auto                 # auto | paper | live
+  mode: auto                 # default for venues that omit their own mode
   live_trading_enabled: false
   binance:
     enabled: true
+    # mode: auto             # optional override (auto|paper|live); empty → inherit exchange.mode
+    # live_trading_enabled: false  # optional override; omit → inherit global latch
     api_key: ""              # leave empty; prefer env
     api_secret: ""
     api_key_env: BINANCE_API_KEY
     api_secret_env: BINANCE_API_SECRET
     use_testnet: false
-  # Gate.io: BTC/ETH = USDT perpetual futures; US index = TradFi CFD (差价合约).
-  # LIVE when enabled + GATE_* env + live_trading_enabled (does not force LIVE).
-  # Keep enabled:true + empty keys to participate in PAPER multi-venue routing only.
+  # Gate.io US-index TradFi CFD only (SPY/QQQ/DIA). Crypto stays on Binance.
   gate:
-    enabled: true            # false → drop from venues even if listed above
+    enabled: true
+    # mode: auto
+    # live_trading_enabled: false
     api_key: ""
     api_secret: ""
     api_key_env: GATE_API_KEY
     api_secret_env: GATE_API_SECRET
-    settle: usdt             # futures settle for crypto perps
+    settle: usdt
     cfd_enabled: true        # US index CFD LIVE path (MapSymbol still maps when false)
     use_testnet: false
 
@@ -294,8 +297,7 @@ regime:
 # min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
 #   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
 strategies:
-  # symbol_set: all = crypto ∪ us_index so indicators trade SPY/QQQ/DIA (+BTC/ETH) via config.
-  # venues binance+gate: Dow fan-out Gate-only; SPY/QQQ both; crypto both futures.
+  # symbol_set: all = crypto ∪ us_index. venues list both; routing: BTC/ETH→binance, US→gate CFD.
   - name: ma_crossover
     symbol_set: all
     venues: [binance, gate]
@@ -452,13 +454,13 @@ strategies:
     one_symbol_open: true
     cooldown_sec: 180
     loss_cooldown_sec: 300
-  # Short-term reversal: US 09:30 ET open impulse → fade on Binance us_index TradFi.
+  # Short-term reversal: US 09:30 ET open impulse → fade on Gate CFD us_index.
   # Own 500U book. enabled:false → zero opens/closes (no book). Not a global filter.
   # Caps match tick/us conservatism. Toggle: set enabled: false to fully no-op.
   - name: short_term_reversal
     enabled: true
     symbol_set: us_index
-    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
+    venues: [gate]  # US-index Gate CFD only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -483,7 +485,7 @@ strategies:
   - name: overnight_fade
     enabled: true
     symbol_set: us_index
-    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
+    venues: [gate]  # US-index Gate CFD only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2
@@ -518,7 +520,7 @@ strategies:
   - name: macro_event_scalp
     enabled: true
     symbol_set: us_index
-    venues: [binance, gate]  # Binance TradFi + Gate CFD (fan-out where symbol supported)
+    venues: [gate]  # US-index Gate CFD only
     qty: "0.01"
     leverage: 100
     min_open_move_usdt: 2

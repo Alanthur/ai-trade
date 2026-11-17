@@ -101,3 +101,81 @@ func TestResolveMultiGateDisabledExcluded(t *testing.T) {
 		t.Fatalf("venues=%v", res.Venues)
 	}
 }
+
+func TestResolveMultiPerVenueMixedPaperLive(t *testing.T) {
+	gateLive := true
+	binancePaper := false
+	ex := config.ExchangeConfig{
+		Venues:             []string{"binance", "gate"},
+		Mode:               "auto",
+		LiveTradingEnabled: false, // global default PAPER
+		Binance: config.BinanceKeysConfig{
+			LiveTradingEnabled: &binancePaper,
+			APIKeyEnv:          "BINANCE_API_KEY",
+			APISecretEnv:       "BINANCE_API_SECRET",
+		},
+		Gate: config.GateKeysConfig{
+			Mode:               "auto",
+			LiveTradingEnabled: &gateLive,
+			APIKeyEnv:          "GATE_API_KEY",
+			APISecretEnv:       "GATE_API_SECRET",
+		},
+	}
+	res, err := ResolveMulti(ex, func(k string) (string, bool) {
+		switch k {
+		case "GATE_API_KEY", "GATE_API_SECRET":
+			return "x0123456789abcdef", true
+		case "BINANCE_API_KEY", "BINANCE_API_SECRET":
+			return "y0123456789abcdef", true
+		default:
+			return "", false
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Mode != ModeLive {
+		t.Fatalf("overall want LIVE (gate), got %s", res.Mode)
+	}
+	if len(res.LiveVenues) != 1 || res.LiveVenues[0] != NameGate {
+		t.Fatalf("live=%v want gate-only", res.LiveVenues)
+	}
+	by := map[string]Mode{}
+	for _, p := range res.PerVenue {
+		by[p.Name] = p.Mode
+	}
+	if by[NameBinance] != ModePaper {
+		t.Fatalf("binance mode=%s", by[NameBinance])
+	}
+	if by[NameGate] != ModeLive {
+		t.Fatalf("gate mode=%s", by[NameGate])
+	}
+}
+
+func TestResolveMultiCryptoLiveUSIndexPaper(t *testing.T) {
+	on := true
+	off := false
+	ex := config.ExchangeConfig{
+		Venues: []string{"binance", "gate"},
+		Mode:   "auto",
+		Binance: config.BinanceKeysConfig{
+			LiveTradingEnabled: &on,
+			APIKeyEnv:          "BINANCE_API_KEY",
+			APISecretEnv:       "BINANCE_API_SECRET",
+		},
+		Gate: config.GateKeysConfig{
+			LiveTradingEnabled: &off,
+			APIKeyEnv:          "GATE_API_KEY",
+			APISecretEnv:       "GATE_API_SECRET",
+		},
+	}
+	res, err := ResolveMulti(ex, func(k string) (string, bool) {
+		return "x0123456789abcdef", true
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.LiveVenues) != 1 || res.LiveVenues[0] != NameBinance {
+		t.Fatalf("live=%v want binance-only", res.LiveVenues)
+	}
+}

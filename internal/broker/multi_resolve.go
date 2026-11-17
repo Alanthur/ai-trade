@@ -26,9 +26,11 @@ type MultiResolveResult struct {
 // Rules:
 //   - exchange.venues (or legacy name) lists concurrent venues (filtered by
 //     exchange.<venue>.enabled)
-//   - each venue resolves independently with its own env/YAML keys
-//   - overall LIVE only if ≥1 venue resolves LIVE (keys + live_trading_enabled)
-//   - mode=live with zero live-capable venues → error
+//   - each venue resolves independently with its own env/YAML keys AND optional
+//     per-venue mode / live_trading_enabled (nil/empty inherit exchange.* defaults)
+//   - overall LIVE only if ≥1 venue resolves LIVE (that venue's latch + keys)
+//   - if any venue effective mode=live yields zero live venues → error
+//   - mixed books are supported: e.g. binance PAPER + gate LIVE (or reverse)
 func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) (MultiResolveResult, error) {
 	venues := ex.EnabledVenues()
 	if len(venues) == 0 {
@@ -40,22 +42,25 @@ func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) 
 		}
 	}
 
-	cfgMode := ConfigMode(strings.ToLower(strings.TrimSpace(ex.Mode)))
-	if cfgMode == "" {
-		cfgMode = ConfigModeAuto
-	}
-
 	per := make([]ResolveResult, 0, len(venues))
 	liveNames := make([]string, 0, len(venues))
 	var warns []string
 	var reasons []string
+	anyForcedLive := false
 
 	for _, name := range venues {
 		yamlKey, yamlSecret, keyEnv, secretEnv := CredsForVenue(ex, name)
+		venueMode := ConfigMode(strings.ToLower(strings.TrimSpace(ex.VenueMode(name))))
+		if venueMode == "" {
+			venueMode = ConfigModeAuto
+		}
+		if venueMode == ConfigModeLive {
+			anyForcedLive = true
+		}
 		res, err := Resolve(ResolveInput{
 			Name:               name,
-			Mode:               cfgMode,
-			LiveTradingEnabled: ex.LiveTradingEnabled,
+			Mode:               venueMode,
+			LiveTradingEnabled: ex.VenueLiveTradingEnabled(name),
 			YAMLKey:            yamlKey,
 			YAMLSecret:         yamlSecret,
 			EnvKeyName:         keyEnv,
@@ -80,10 +85,11 @@ func ResolveMulti(ex config.ExchangeConfig, lookup func(string) (string, bool)) 
 		overall = ModeLive
 	}
 
-	// mode=live must produce at least one live venue.
-	if cfgMode == ConfigModeLive && len(liveNames) == 0 {
+	// Global or per-venue mode=live must produce at least one live venue.
+	globalLive := ConfigMode(strings.ToLower(strings.TrimSpace(ex.Mode))) == ConfigModeLive
+	if (globalLive || anyForcedLive) && len(liveNames) == 0 {
 		return MultiResolveResult{}, fmt.Errorf(
-			"broker: exchange.mode=live refused — no live-capable venue among %v (need keys + live_trading_enabled for at least one enabled venue)",
+			"broker: mode=live refused — no live-capable venue among %v (need per-venue or global latch + keys for at least one enabled venue)",
 			venues,
 		)
 	}

@@ -12,12 +12,21 @@ import (
 )
 
 func TestPartitionMarketSymbols(t *testing.T) {
-	bin, cfd := PartitionMarketSymbols([]exchange.Symbol{"BTCUSDT", "SPYUSDT", "DIAUSDT", "DIA"})
-	if len(bin) != 2 || bin[0] != "BTCUSDT" || bin[1] != "SPYUSDT" {
-		t.Fatalf("binance=%v", bin)
+	bin, cfd := PartitionMarketSymbols([]exchange.Symbol{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "DIAUSDT", "DIA"})
+	if len(bin) != 2 || bin[0] != "BTCUSDT" || bin[1] != "ETHUSDT" {
+		t.Fatalf("binance=%v want BTC+ETH only", bin)
 	}
-	if len(cfd) != 1 || cfd[0] != "DIAUSDT" {
-		t.Fatalf("cfd=%v", cfd)
+	if len(cfd) != 3 {
+		t.Fatalf("cfd=%v want SPY+QQQ+DIA", cfd)
+	}
+	seen := map[exchange.Symbol]bool{}
+	for _, s := range cfd {
+		seen[s] = true
+	}
+	for _, want := range []exchange.Symbol{"SPYUSDT", "QQQUSDT", "DIAUSDT"} {
+		if !seen[want] {
+			t.Fatalf("missing CFD %s in %v", want, cfd)
+		}
 	}
 }
 

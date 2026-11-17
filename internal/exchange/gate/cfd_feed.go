@@ -260,14 +260,13 @@ func formatPx(v float64) string {
 	return strconv.FormatFloat(v, 'f', -1, 64)
 }
 
-// PartitionMarketSymbols splits subscribe lists: Binance WS vs Gate CFD poll.
-// Dow (DIAUSDT) has no Binance equity TradFi mark — must use Gate CFD.
+// PartitionMarketSymbols splits subscribe lists: Binance WS (crypto) vs Gate CFD poll (US index).
+// 2026-11-17: SPY/QQQ/DIA all mark via Gate CFD (US500/NAS100/US30); Binance feeds BTC/ETH only.
 func PartitionMarketSymbols(symbols []exchange.Symbol) (binanceSyms, gateCFDSyms []exchange.Symbol) {
 	seenCFD := map[exchange.Symbol]struct{}{}
 	for _, s := range symbols {
 		up := strings.ToUpper(strings.TrimSpace(string(s)))
-		switch up {
-		case "DIAUSDT", "DIA", "US30", "US30USDT":
+		if IsCFDSymbol(exchange.Symbol(up)) || isUSIndexAlias(up) {
 			native, err := MapSymbol(exchange.Symbol(up))
 			if err != nil {
 				continue
@@ -278,9 +277,19 @@ func PartitionMarketSymbols(symbols []exchange.Symbol) (binanceSyms, gateCFDSyms
 			}
 			seenCFD[canon] = struct{}{}
 			gateCFDSyms = append(gateCFDSyms, canon)
-		default:
-			binanceSyms = append(binanceSyms, s)
+			continue
 		}
+		binanceSyms = append(binanceSyms, s)
 	}
 	return binanceSyms, gateCFDSyms
+}
+
+func isUSIndexAlias(up string) bool {
+	switch up {
+	case "SPYUSDT", "SPY", "QQQUSDT", "QQQ", "DIAUSDT", "DIA",
+		"US500", "US500USDT", "NAS100", "NAS100USDT", "US30", "US30USDT":
+		return true
+	default:
+		return false
+	}
 }

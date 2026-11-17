@@ -625,11 +625,15 @@ func (a *App) printExecutionBanner() {
 		fmt.Printf("*** EXECUTION MODE: PAPER *** venues=%s simulated fills only (no exchange orders) key=%s source=%s live_trading_enabled=%v\n",
 			venue, a.keyMasked, a.keySource, a.cfg.Exchange.LiveTradingEnabled)
 		fmt.Printf("execution_reason=%s\n", a.execReason)
+		fmt.Printf("books: binance=BTC/ETH paper|live latch=%v; gate=US-index CFD (SPY/QQQ/DIA) paper|live latch=%v\n",
+			a.cfg.Exchange.VenueLiveTradingEnabled("binance"), a.cfg.Exchange.VenueLiveTradingEnabled("gate"))
 		a.log.Info("PAPER trading mode",
 			"venues", venue,
 			"key_masked", a.keyMasked,
 			"key_source", a.keySource,
 			"reason", a.execReason,
+			"binance_latch", a.cfg.Exchange.VenueLiveTradingEnabled("binance"),
+			"gate_latch", a.cfg.Exchange.VenueLiveTradingEnabled("gate"),
 		)
 	}
 	if a.execWarn != "" {
@@ -833,7 +837,7 @@ func (a *App) Run(ctx context.Context) error {
 			"symbols", joinSymbols(gateCFDSyms),
 			"interval", a.cfdFeed.Interval.String(),
 		)
-		fmt.Printf("gate_cfd_marks=on symbols=%s interval=%s (Dow DIA→US30 public ticker)\n",
+		fmt.Printf("gate_cfd_marks=on symbols=%s interval=%s (SPY→US500 QQQ→NAS100 DIA→US30)\n",
 			joinSymbols(gateCFDSyms), a.cfdFeed.Interval)
 		go func() {
 			if err := a.cfdFeed.RunAll(ctx, gateCFDSyms, marks, klines, ticks); err != nil && ctx.Err() == nil {
