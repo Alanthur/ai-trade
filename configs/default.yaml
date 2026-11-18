@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.34.3 p0-strategy-caps (2026-11-18): strategy-level notional+day-loss on super/ma/rsi/boll
-#   (was inheriting global 6000/80). Align tick-style 2000/30. P0 only — no P1.
-# Prior: 0.34.2 us-index-gate-cfd; 0.34.1 direction-score-gate; 0.33.1 equity-null-restore.
+# v0.34.4 range-donch-cut (2026-11-19): decorrelate breakouts — donchian 1500/25
+#   (range stays 3000/40). New P0 only; tick SL untouched.
+# Prior: 0.34.3 p0-strategy-caps; 0.34.2 us-index-gate-cfd; 0.34.1 direction-score-gate.
 
 
 market:
@@ -344,6 +344,7 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 360
   # 11/11: re-enabled (was off since 11/02 decorrelate vs donchian). Normal direction.
+  # 11/19: keep 3000/40 as control leg; donchian cut to 1500/25 (decorrelate P0).
   - name: range_breakout
     enabled: true
     symbol_set: all
@@ -418,8 +419,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
-    max_notional_usdt: 3000
-    max_daily_loss_usdt: 40
+    # 11/19 P0 decorrelate vs range: cut one side 3000/40 → 1500/25 (keep both legs).
+    max_notional_usdt: 1500
+    max_daily_loss_usdt: 25
     donchian_period: 20
     breakout_bps: 12
     cooldown_sec: 180

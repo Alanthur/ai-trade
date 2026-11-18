@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.34.3-p0-strategy-caps"
+const Version = "0.34.4-range-donch-cut"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
