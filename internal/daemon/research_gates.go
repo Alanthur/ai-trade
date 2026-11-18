@@ -240,5 +240,12 @@ func (m flipCutScoreModifier) Modify(ctx ScoreContext, in ScoreResult) ScoreResu
 }
 
 func researchScoreModifiers(a *App) []ScoreModifier {
-	return []ScoreModifier{flipCutScoreModifier{app: a}}
+	if a == nil {
+		return nil
+	}
+	fc := a.cfg.Research.FlipCooldown
+	if fc.FlipCooldownEnabled() && fc.ModeOrDefault() == "cut_score" {
+		return []ScoreModifier{flipCutScoreModifier{app: a}}
+	}
+	return nil
 }
