@@ -1,8 +1,9 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.34.2 us-index-gate-cfd (2026-11-17): Binance=BTC/ETH only; Gate CFD=SPY/QQQ/DIA only.
-#   Per-venue mode + live_trading_enabled (inherit global). Both books default PAPER.
-# Prior: 0.34.1 direction-score-gate; 0.33.1 equity-null-restore; 0.33.0 loss-cap-dual-guard.
+# v0.34.3 p0-strategy-caps (2026-11-18): strategy-level notional+day-loss on super/ma/rsi/boll
+#   (was inheriting global 6000/80). Align tick-style 2000/30. P0 only — no P1.
+# Prior: 0.34.2 us-index-gate-cfd; 0.34.1 direction-score-gate; 0.33.1 equity-null-restore.
+
 
 market:
   # Mainnet public read-only WebSocket (no trading API key required)
@@ -304,6 +305,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
+    # 11/18 P0 loss-cap: was inheriting global 6000/80 (align tick 2000/30).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
@@ -368,6 +372,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
+    # 11/18 P0 loss-cap: was inheriting global 6000/80 (align tick 2000/30).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
     rsi_period: 14
     rsi_oversold: 25
     rsi_overbought: 75
@@ -424,6 +431,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 8
+    # 11/18 P0 loss-cap: was inheriting global 6000/80 (align tick 2000/30).
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
     boll_period: 20
     boll_std_dev: 2
     min_bandwidth: 0.006
@@ -436,6 +446,9 @@ strategies:
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
+    # 11/18 P0 loss-cap (11/17 −94.8 main drag): was inheriting global 6000/80.
+    max_notional_usdt: 2000
+    max_daily_loss_usdt: 30
     supertrend_period: 10
     supertrend_mult: 3
     cooldown_sec: 120

@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.34.2-us-index-gate-cfd"
+const Version = "0.34.3-p0-strategy-caps"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
