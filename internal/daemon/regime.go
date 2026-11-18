@@ -44,6 +44,9 @@ func (a *App) initRegime() {
 		primary = exchange.Symbol(a.cfg.Symbols[0])
 	}
 	a.regime = strategy.NewRegimeEngine(engineConfigFrom(a.cfg.Regime), primary)
+	if n := a.cfg.Research.VolScale.HistoryLen; n > 0 {
+		a.regime.SetRVHistoryCap(n)
+	}
 	// Warm from persisted/live 5m OHLC when charts path already loaded bars.
 	if a.bars != nil {
 		for _, s := range a.cfg.Symbols {

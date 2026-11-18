@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.34.4 range-donch-cut (2026-11-19): decorrelate breakouts — donchian 1500/25
-#   (range stays 3000/40). New P0 only; tick SL untouched.
-# Prior: 0.34.3 p0-strategy-caps; 0.34.2 us-index-gate-cfd; 0.34.1 direction-score-gate.
+# v0.35.0-research-six (2026-11-19): land survey #1–#6 (vol-scale, flip/mid skip, donch vote,
+#   equal-score对照, RV route, meta-label). PAPER only; no funding/RL/LLM. Keep donch 1500/25
+#   + range 3000/40. Prior: 0.34.4 range-donch-cut; 0.34.3 p0-strategy-caps.
 
 
 market:
@@ -85,6 +85,9 @@ execution:
   direction_gate:
     enabled: true
     held_aggregate: max      # max | sum of opposing open-leg *event* scores
+    # #4 score_mode: weighted (default) | equal | truncated_mean —对照 ensemble.
+    score_mode: weighted
+    truncated_mean_trim: 0
     invert_penalty: 0.55     # Tier D — demote invert_signals books for displace
     notional_weight: 0       # 0 = ignore size; else score*=(1+w*notional/1000)
     regime_align_bonus: 1.10
@@ -291,6 +294,58 @@ regime:
     # unknown (warmup): deny all new opens
     unknown: []
 
+# Research levers from strategy-research-survey (#1–#6). PAPER only; no profit claim.
+# Toggle any sub-block enabled:false to disable without code changes.
+research:
+  # #1 Vol-scaled notional — shrink max_notional for trend legs at high RV percentile.
+  vol_scale:
+    enabled: true
+    strategies: [supertrend, tick_momentum, ma_crossover]
+    high_percentile: 0.70
+    size_mult_high: 0.50
+    extreme_percentile: 0.90
+    size_mult_extreme: 0.35
+    rv_window: 20
+    history_len: 120
+  # #2 Regime flip / flicker cooldown (+ mid-vol skip lives under rv_route).
+  flip_cooldown:
+    enabled: true
+    after_flip_min: 3
+    after_flicker_min: 1
+    mode: hard_skip          # hard_skip | cut_score
+    cut_score_mult: 0.50
+  # #5 Low-vol trend / high-vol reversion / mid skip (overlays regime allowlist).
+  rv_route:
+    enabled: true
+    low_max: 0.33
+    high_min: 0.67
+    mid_skip: true
+    trend_strategies:
+      - supertrend
+      - tick_momentum
+      - ma_crossover
+      - ema_cross
+      - macd_cross
+      - donchian_breakout
+      - range_breakout
+    reversion_strategies:
+      - mean_reversion
+      - rsi_reversion
+      - bollinger_bounce
+      - short_term_reversal
+      - overnight_fade
+    passthrough_strategies:
+      - poly_news
+      - macro_event_scalp
+      - us_session_track
+  # #6 Rule-based meta-label (fee-aware edge / regime align / RV bounds). No XGB.
+  meta_label:
+    enabled: true
+    min_edge_over_cost_bps: 4
+    require_regime_align: true
+    max_rv_percentile: 0.95
+    min_rv_percentile: 0
+
 # Multi-strategy concurrent paper books.
 # 11/11: ALL strategies enabled (incl. range_breakout + full quant pack).
 # invert_signals: flip open side + mirror TP/SL (原止损↔我们止盈). Static list from 11/10 autopsy
@@ -423,6 +478,9 @@ strategies:
     max_notional_usdt: 1500
     max_daily_loss_usdt: 25
     donchian_period: 20
+    # #3 Multi-window Donchian vote (single leg) — do NOT amplify via range∥donch same bar.
+    donchian_vote_periods: [10, 20, 40]
+    donchian_vote_min: 2
     breakout_bps: 12
     cooldown_sec: 180
     loss_cooldown_sec: 300

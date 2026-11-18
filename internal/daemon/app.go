@@ -412,13 +412,12 @@ func New(opts Options) (*App, error) {
 		funding:         make(map[exchange.Symbol]float64),
 		tg:              notify.New(cfg.Telegram, log),
 		openAt:          make(map[string]time.Time),
-		openScores:      make(map[string]openScoreRecord),
-		dirScore: CompositeScoreProvider{
-			Base: SimpleScoreProvider{Gate: cfg.Execution.DirectionGate},
-			// Phase-1: no situational modifiers. Register ScoreModifier here later
-			// (stretch / rolling accuracy) without rewriting the gate.
-			Modifiers: nil,
-		},
+		openScores: make(map[string]openScoreRecord),
+	}
+	app.dirScore = CompositeScoreProvider{
+		Base: SimpleScoreProvider{Gate: cfg.Execution.DirectionGate},
+		// Research #2 cut_score mode + future stretch/accuracy modifiers.
+		Modifiers: researchScoreModifiers(app),
 	}
 	if opts.SmokeAutoTrade {
 		app.takeProfitBPS = 0
@@ -737,11 +736,15 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	dg := a.cfg.Execution.DirectionGate
 	if dg.DirectionGateEnabled() {
-		fmt.Printf("direction_gate=ON aggregate=%s invert_penalty=%.2f notional_weight=%.2f (one net direction; reverse needs higher score to displace)\n",
-			dg.HeldAggregateMode(), dg.InvertPenaltyOrDefault(), dg.NotionalWeight)
+		fmt.Printf("direction_gate=ON score_mode=%s aggregate=%s invert_penalty=%.2f notional_weight=%.2f (one net direction; reverse needs higher score to displace)\n",
+			dg.ScoreModeOrDefault(), dg.HeldAggregateMode(), dg.InvertPenaltyOrDefault(), dg.NotionalWeight)
 	} else {
 		fmt.Printf("direction_gate=OFF (cross-book opposing opens allowed)\n")
 	}
+	rs := a.cfg.Research
+	fmt.Printf("research=vol_scale=%v flip_cd=%v/%s rv_route=%v mid_skip=%v meta_label=%v (survey #1–#6 PAPER; no funding/RL/LLM)\n",
+		rs.VolScale.VolScaleEnabled(), rs.FlipCooldown.FlipCooldownEnabled(), rs.FlipCooldown.ModeOrDefault(),
+		rs.RVRoute.RVRouteEnabled(), rs.RVRoute.MidSkipEnabled(), rs.MetaLabel.MetaLabelEnabled())
 
 	if a.opts.SmokeSignals {
 		return a.runSmokeSignals(ctx)
@@ -1076,6 +1079,12 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 					"reason", sig.Reason)
 				continue
 			}
+			if skip, why := a.researchOpenGate(b, sig); skip {
+				a.log.Info("skip open: research gate",
+					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
+					"detail", why, "reason", sig.Reason)
+				continue
+			}
 			if a.dailyLossPaused(b) {
 				a.log.Info("skip open: max daily loss pause",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
@@ -1165,6 +1174,11 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 
 	avail := b.engine.Account().AvailableMargin()
 	maxNotional := b.cfg.MaxNotionalFloor(a.cfg.Paper)
+	volMult := 1.0
+	if m, ok := a.volScaleNotionalMult(b.id); ok && m > 0 && m < 1 {
+		volMult = m
+		maxNotional *= volMult
+	}
 	plan := paper.PlanOpenForMinMove(
 		qtyDefault, markDec, avail,
 		decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
@@ -1185,6 +1199,7 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 		"avail_margin", plan.Avail.StringFixed(4),
 		"min_open_move_usdt", fmt.Sprintf("%.2f", thresh),
 		"max_notional_usdt", fmt.Sprintf("%.2f", maxNotional),
+		"vol_scale_mult", fmt.Sprintf("%.2f", volMult),
 		"reason", sig.Reason,
 	)
 

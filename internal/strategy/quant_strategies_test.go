@@ -183,6 +183,34 @@ func TestDonchianBreakoutUp(t *testing.T) {
 	}
 }
 
+func TestDonchianMultiWindowVote(t *testing.T) {
+	// Need 2 of 3 windows (3,5,8). Early spike elevates only the long window.
+	s := NewDonchianBreakout(DonchianBreakoutConfig{
+		Qty: "0.001", Leverage: 5, Period: 5,
+		VotePeriods: []int{3, 5, 8}, VoteMin: 2, BreakoutBPS: 0,
+		CooldownSec: -1, LossCooldownSec: -1, DisableRegimeGate: true,
+	})
+	highs := []float64{120, 100, 100, 100, 100, 100, 100, 100}
+	lows := []float64{90, 90, 90, 90, 90, 90, 90, 90}
+	closes := []float64{100, 100, 100, 100, 100, 100, 100, 100}
+	s.SeedBars("BTCUSDT", highs, lows, closes)
+	ctx := context.Background()
+	// Close 101 breaks period 3+5 (chHi=100) but not 8 (chHi=120) → 2/3 → fire.
+	sigs, err := s.OnKline(ctx, exchange.Kline{
+		Symbol: "BTCUSDT", Interval: exchange.Interval1m,
+		High: "101.5", Low: "100", Close: "101", Closed: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sigs) != 1 || sigs[0].Side != exchange.SideBuy {
+		t.Fatalf("want multi-vote breakout buy, got %+v", sigs)
+	}
+	if sigs[0].PatternQuality < 0.5 {
+		t.Fatalf("want quality from vote ratio, got %.2f", sigs[0].PatternQuality)
+	}
+}
+
 func TestSuperTrendFlip(t *testing.T) {
 	s := NewSuperTrend(SuperTrendConfig{
 		Qty: "0.001", Leverage: 5, ATRPeriod: 3, Multiplier: 2,

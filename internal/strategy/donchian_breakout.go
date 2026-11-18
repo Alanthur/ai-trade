@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"sort"
 	"sync"
 	"time"
 
@@ -14,9 +15,13 @@ import (
 type DonchianBreakoutConfig struct {
 	Qty               string
 	Leverage          int
-	Period            int // channel lookback excluding current bar
+	Period            int // primary channel lookback excluding current bar
+	// VotePeriods (#3): multi-lookback vote into one signal. Empty → single Period.
+	VotePeriods       []int
+	// VoteMin minimum agreeing windows (0 → majority of VotePeriods / Period).
+	VoteMin           int
 	BreakoutBPS       float64
-	CooldownSec       int
+	CooldownSec        int
 	LossCooldownSec   int
 	Regime            RegimeConfig
 	DisableRegimeGate bool
@@ -47,6 +52,13 @@ func NewDonchianBreakout(cfg DonchianBreakoutConfig) *DonchianBreakout {
 	if cfg.Period <= 1 {
 		cfg.Period = 20
 	}
+	cfg.VotePeriods = normalizeVotePeriods(cfg.VotePeriods, cfg.Period)
+	if cfg.VoteMin <= 0 {
+		cfg.VoteMin = (len(cfg.VotePeriods) + 1) / 2
+		if cfg.VoteMin < 1 {
+			cfg.VoteMin = 1
+		}
+	}
 	if cfg.BreakoutBPS < 0 {
 		cfg.BreakoutBPS = 5
 	}
@@ -72,7 +84,37 @@ func NewDonchianBreakout(cfg DonchianBreakoutConfig) *DonchianBreakout {
 	}
 }
 
+func normalizeVotePeriods(periods []int, primary int) []int {
+	seen := map[int]bool{}
+	out := make([]int, 0, len(periods)+1)
+	add := func(n int) {
+		if n <= 1 || seen[n] {
+			return
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	for _, n := range periods {
+		add(n)
+	}
+	if len(out) == 0 {
+		add(primary)
+	}
+	sort.Ints(out)
+	return out
+}
+
 func (s *DonchianBreakout) Name() string { return "donchian_breakout" }
+
+func (s *DonchianBreakout) maxPeriod() int {
+	max := s.cfg.Period
+	for _, n := range s.cfg.VotePeriods {
+		if n > max {
+			max = n
+		}
+	}
+	return max
+}
 
 func (s *DonchianBreakout) NotifyLoss(symbol exchange.Symbol, at time.Time) {
 	s.mu.Lock()
@@ -146,56 +188,100 @@ func (s *DonchianBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signa
 		}
 	}
 
-	n := s.cfg.Period
 	prevHighs := s.highs[k.Symbol]
 	prevLows := s.lows[k.Symbol]
+	periods := s.cfg.VotePeriods
+	need := s.cfg.VoteMin
+	if need <= 0 {
+		need = (len(periods) + 1) / 2
+	}
 
 	var sigs []Signal
-	if len(prevHighs) >= n && len(prevLows) >= n {
+	upVotes, dnVotes := 0, 0
+	var upDist, dnDist float64
+	voted := make([]int, 0, len(periods))
+	for _, n := range periods {
+		if len(prevHighs) < n || len(prevLows) < n {
+			continue
+		}
 		chHi, chLo := donchianLast(prevHighs[len(prevHighs)-n:], prevLows[len(prevLows)-n:], n)
-		if chHi > 0 && chLo > 0 {
-			upThresh := chHi * (1 + s.cfg.BreakoutBPS/10000)
-			dnThresh := chLo * (1 - s.cfg.BreakoutBPS/10000)
-			dir := 0
-			if c >= upThresh {
-				dir = 1
-			} else if c <= dnThresh {
-				dir = -1
+		if chHi <= 0 || chLo <= 0 {
+			continue
+		}
+		upThresh := chHi * (1 + s.cfg.BreakoutBPS/10000)
+		dnThresh := chLo * (1 - s.cfg.BreakoutBPS/10000)
+		if c >= upThresh {
+			upVotes++
+			voted = append(voted, n)
+			if d := c - chHi; d > upDist {
+				upDist = d
 			}
-			if dir != 0 && s.last[k.Symbol] != dir {
-				s.last[k.Symbol] = dir
-				s.lastFire[k.Symbol] = now
-				side := exchange.SideBuy
-				eventKey := "donchian.break_high"
-				dist := c - chHi
-				reason := fmt.Sprintf("donchian breakout high period=%d hi=%.4f close=%.4f regime=trend", n, chHi, c)
-				if dir < 0 {
-					side = exchange.SideSell
-					eventKey = "donchian.break_low"
-					dist = chLo - c
-					reason = fmt.Sprintf("donchian breakdown period=%d lo=%.4f close=%.4f regime=trend", n, chLo, c)
-				}
-				sigs = []Signal{{
-					Symbol:    k.Symbol,
-					Side:      side,
-					Qty:       s.cfg.Qty,
-					Leverage:  s.cfg.Leverage,
-					Reason:    reason,
-					MoveFrac:  math.Abs(dist) / c,
-					MoveKnown: true,
-					Horizon:   "1m",
-					EventKey:  eventKey,
-				}}
+		} else if c <= dnThresh {
+			dnVotes++
+			voted = append(voted, -n)
+			if d := chLo - c; d > dnDist {
+				dnDist = d
 			}
 		}
+	}
+
+	dir := 0
+	dist := 0.0
+	if upVotes >= need && upVotes > dnVotes {
+		dir = 1
+		dist = upDist
+	} else if dnVotes >= need && dnVotes > upVotes {
+		dir = -1
+		dist = dnDist
+	}
+	if dir != 0 && s.last[k.Symbol] != dir {
+		s.last[k.Symbol] = dir
+		s.lastFire[k.Symbol] = now
+		side := exchange.SideBuy
+		eventKey := "donchian.break_high"
+		reason := fmt.Sprintf("donchian multi-vote high periods=%v votes_up=%d/%d need=%d close=%.4f regime=trend",
+			periods, upVotes, len(periods), need, c)
+		if dir < 0 {
+			side = exchange.SideSell
+			eventKey = "donchian.break_low"
+			reason = fmt.Sprintf("donchian multi-vote low periods=%v votes_dn=%d/%d need=%d close=%.4f regime=trend",
+				periods, dnVotes, len(periods), need, c)
+		}
+		quality := float64(max(upVotes, dnVotes)) / float64(len(periods))
+		if quality <= 0 {
+			quality = 1
+		}
+		sigs = []Signal{{
+			Symbol:         k.Symbol,
+			Side:           side,
+			Qty:            s.cfg.Qty,
+			Leverage:       s.cfg.Leverage,
+			Reason:         reason,
+			MoveFrac:       math.Abs(dist) / c,
+			MoveKnown:      true,
+			Horizon:        "1m",
+			EventKey:       eventKey,
+			PatternQuality: quality,
+		}}
+		_ = voted
 	}
 
 	s.appendBar(k.Symbol, h, l, c)
 	return sigs, nil
 }
 
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
 func (s *DonchianBreakout) appendBar(symbol exchange.Symbol, h, l, c float64) {
-	capN := s.cfg.Period * 3
+	capN := s.maxPeriod() * 3
+	if capN < s.cfg.Period*3 {
+		capN = s.cfg.Period * 3
+	}
 	highs := append(s.highs[symbol], h)
 	lows := append(s.lows[symbol], l)
 	closes := append(s.closes[symbol], c)

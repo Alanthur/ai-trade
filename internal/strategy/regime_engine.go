@@ -244,6 +244,13 @@ type RegimeEngine struct {
 	have         bool
 	pending      MarketRegime
 	confirmCount int
+
+	// Realized-vol tracking for research levers (#1/#2/#5/#6).
+	rvHistory     []float64
+	lastRV        float64
+	rvHistoryCap  int
+	lastFlipAt    time.Time
+	lastFlickerAt time.Time
 }
 
 // NewRegimeEngine constructs a central engine (nil-safe when disabled).
@@ -253,17 +260,85 @@ func NewRegimeEngine(cfg EngineConfig, primary exchange.Symbol) *RegimeEngine {
 		primary = "BTCUSDT"
 	}
 	return &RegimeEngine{
-		cfg:      cfg,
-		marks:    make(map[exchange.Symbol][]float64),
-		closes5m: make(map[exchange.Symbol][]float64),
-		primary:  primary,
-		bias:     BiasInput{Bias: steering.BiasNeutral},
+		cfg:          cfg,
+		marks:        make(map[exchange.Symbol][]float64),
+		closes5m:     make(map[exchange.Symbol][]float64),
+		primary:      primary,
+		bias:         BiasInput{Bias: steering.BiasNeutral},
+		rvHistoryCap: 120,
 		last: Snapshot{
 			Regime:  MarketUnknown,
 			Allowed: allowList(cfg, MarketUnknown),
 			Primary: primary,
 		},
 	}
+}
+
+// SetRVHistoryCap sets how many ATR samples are kept for RV percentile (min 20).
+func (e *RegimeEngine) SetRVHistoryCap(n int) {
+	if e == nil {
+		return
+	}
+	if n < 20 {
+		n = 20
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.rvHistoryCap = n
+}
+
+// RVPercentile returns the percentile rank of the latest ATR among recent samples.
+// ok=false when history is too short (<8 samples).
+func (e *RegimeEngine) RVPercentile() (pct float64, ok bool) {
+	if e == nil {
+		return 0, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.rvPercentileLocked()
+}
+
+func (e *RegimeEngine) rvPercentileLocked() (pct float64, ok bool) {
+	if e.lastRV <= 0 || len(e.rvHistory) < 8 {
+		return 0, false
+	}
+	below := 0
+	for _, v := range e.rvHistory {
+		if v <= e.lastRV {
+			below++
+		}
+	}
+	return float64(below) / float64(len(e.rvHistory)), true
+}
+
+// LastFlipAt returns when the committed regime last flipped (zero if never).
+func (e *RegimeEngine) LastFlipAt() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastFlipAt
+}
+
+// LastFlickerAt returns when raw!=committed was last observed (zero if never).
+func (e *RegimeEngine) LastFlickerAt() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastFlickerAt
+}
+
+// LastRV returns the most recent ATR fraction sample (0 if none).
+func (e *RegimeEngine) LastRV() float64 {
+	if e == nil {
+		return 0
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.lastRV
 }
 
 // Enabled reports whether gating is active.
@@ -491,6 +566,34 @@ func (e *RegimeEngine) Refresh(now time.Time) Snapshot {
 	e.have = true
 	e.pending = pending
 	e.confirmCount = confirmCount
+
+	// Track realized vol (ATR frac) + flip/flicker timestamps for research gates.
+	atrN := cfg.ATRWindow
+	if atrN <= 0 {
+		atrN = 20
+	}
+	if atr := atrFrac(hist, atrN); atr > 0 {
+		e.lastRV = atr
+		e.rvHistory = append(e.rvHistory, atr)
+		capN := e.rvHistoryCap
+		if capN < 20 {
+			capN = 120
+		}
+		if len(e.rvHistory) > capN {
+			e.rvHistory = e.rvHistory[len(e.rvHistory)-capN:]
+		}
+		if pct, ok := e.rvPercentileLocked(); ok {
+			reasons = append(reasons, fmt.Sprintf("rv_pct=%.2f atr=%.5f", pct, atr))
+			snap.Reasons = reasons
+			e.last = snap
+		}
+	}
+	if flipped {
+		e.lastFlipAt = now
+	}
+	if raw != committed {
+		e.lastFlickerAt = now
+	}
 	return snap
 }
 

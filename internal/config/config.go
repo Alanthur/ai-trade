@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.34.4-range-donch-cut"
+const Version = "0.35.0-research-six"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -39,6 +39,8 @@ type Root struct {
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
 	Regime RegimeGatingConfig `yaml:"regime"`
+	// Research holds PAPER learnable levers (#1–#6 from strategy-research survey). No funding/RL/LLM.
+	Research ResearchConfig `yaml:"research"`
 	// Telegram optional async trade fill notifications (open/close) to groups and/or DMs.
 	Telegram TelegramConfig `yaml:"telegram"`
 }
@@ -111,6 +113,22 @@ type DirectionGateConfig struct {
 	// EventWeights optional per-event-key multipliers (catalog keys from scorable-signal-events).
 	// Missing key → 1.0. Lets future catalogs boost/cut specific trigger events without code changes.
 	EventWeights map[string]float64 `yaml:"event_weights"`
+	// ScoreMode (#4): weighted (default) | equal | truncated_mean —对照 ensemble scoring.
+	ScoreMode string `yaml:"score_mode"`
+	// TruncatedMeanTrim fraction trimmed from each tail when ScoreMode=truncated_mean (default 0).
+	TruncatedMeanTrim float64 `yaml:"truncated_mean_trim"`
+}
+
+// ScoreModeOrDefault returns weighted|equal|truncated_mean (default weighted).
+func (d DirectionGateConfig) ScoreModeOrDefault() string {
+	switch strings.ToLower(strings.TrimSpace(d.ScoreMode)) {
+	case "equal", "equal_weight", "eq":
+		return "equal"
+	case "truncated_mean", "trim", "trimmed_mean":
+		return "truncated_mean"
+	default:
+		return "weighted"
+	}
 }
 
 // DirectionGateEnabled reports whether the global one-direction gate is on (default true).
@@ -977,6 +995,10 @@ type StrategyConfig struct {
 
 	// Donchian (falls back to range_bars)
 	DonchianPeriod int `yaml:"donchian_period"`
+	// DonchianVotePeriods (#3): multi-lookback vote into one signal; empty → single Period.
+	DonchianVotePeriods []int `yaml:"donchian_vote_periods"`
+	// DonchianVoteMin minimum agreeing windows (default: majority of VotePeriods).
+	DonchianVoteMin int `yaml:"donchian_vote_min"`
 
 	// SuperTrend
 	SuperTrendPeriod int     `yaml:"supertrend_period"`
@@ -1186,6 +1208,7 @@ func Default() Root {
 			InvertSignal:  false,
 			DirectionGate: defaultDirectionGate(),
 		},
+		Research: defaultResearch(),
 		Paper: PaperConfig{
 			InitialEquityUSDT:           500,
 			MaxLeverage:                 100,
@@ -1645,6 +1668,7 @@ func mergeRoot(base, overlay Root) Root {
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	out.Research = mergeResearch(out.Research, overlay.Research)
 	out.Telegram = mergeTelegram(out.Telegram, overlay.Telegram)
 	out.Execution = mergeExecution(out.Execution, overlay.Execution)
 	return out
@@ -1673,6 +1697,12 @@ func mergeDirectionGate(base, overlay DirectionGateConfig) DirectionGateConfig {
 	}
 	if overlay.NotionalWeight != 0 {
 		out.NotionalWeight = overlay.NotionalWeight
+	}
+	if strings.TrimSpace(overlay.ScoreMode) != "" {
+		out.ScoreMode = overlay.ScoreMode
+	}
+	if overlay.TruncatedMeanTrim > 0 {
+		out.TruncatedMeanTrim = overlay.TruncatedMeanTrim
 	}
 	if overlay.RegimeAlignBonus > 0 {
 		out.RegimeAlignBonus = overlay.RegimeAlignBonus
@@ -2122,6 +2152,7 @@ func applyDefaults(cfg *Root) {
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
 	applyRegimeDefaults(&cfg.Regime)
+	applyResearchDefaults(&cfg.Research)
 	applyTelegramDefaults(&cfg.Telegram)
 	applyDirectionGateDefaults(&cfg.Execution.DirectionGate)
 }

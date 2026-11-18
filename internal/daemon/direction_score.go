@@ -3,6 +3,7 @@ package daemon
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"ai-trade/internal/config"
@@ -71,6 +72,7 @@ type SimpleScoreProvider struct {
 // Score implements ScoreProvider.
 func (p SimpleScoreProvider) Score(ctx ScoreContext) ScoreResult {
 	g := p.Gate
+	mode := g.ScoreModeOrDefault()
 	class := g.ClassWeightFor(ctx.StrategyID)
 	horizon := g.ResolveHorizon(ctx.StrategyID, ctx.Horizon)
 	eventKey := ctx.EventKey
@@ -79,6 +81,10 @@ func (p SimpleScoreProvider) Score(ctx ScoreContext) ScoreResult {
 	}
 	tf := g.TimeframeWeightFor(horizon)
 	ev := g.EventWeightFor(eventKey)
+	if mode == "equal" {
+		// #4 equal-weight对照: flatten research tiers / catalog / TF hierarchy.
+		class, tf, ev = 1.0, 1.0, 1.0
+	}
 	strength := signalStrengthBPS(ctx)
 	quality := ctx.PatternQuality
 	if quality <= 0 {
@@ -104,26 +110,71 @@ func (p SimpleScoreProvider) Score(ctx ScoreContext) ScoreResult {
 			notionalMult = 0.1
 		}
 	}
-	score := class * tf * ev * strength * quality * invertMult * regimeMult * notionalMult
+
+	var score float64
+	var formula string
+	parts := map[string]float64{
+		"class":        class,
+		"tf":           tf,
+		"event_weight": ev,
+		"strength":     strength,
+		"quality":      quality,
+		"invert":       invertMult,
+		"regime":       regimeMult,
+		"notional":     notionalMult,
+		"score_mode":   modeScoreTag(mode),
+	}
+	if mode == "truncated_mean" {
+		// Trimmed mean of weight factors × strength (对照 to product of hierarchical weights).
+		factors := []float64{class, tf, ev, quality, invertMult, regimeMult, notionalMult}
+		tm := truncatedMean(factors, g.TruncatedMeanTrim)
+		score = tm * strength
+		parts["trim_mean"] = tm
+		formula = fmt.Sprintf("mode=trim_mean evt=%s mean%.3f×%.2fbps=%.4f", eventKey, tm, strength, score)
+	} else {
+		score = class * tf * ev * strength * quality * invertMult * regimeMult * notionalMult
+		formula = fmt.Sprintf("mode=%s evt=%s cls%.3f×tf[%s]%.2f×ev%.2f×%.2fbps×q%.2f×inv%.2f×reg%.2f×not%.2f=%.4f",
+			mode, eventKey, class, horizon, tf, ev, strength, quality, invertMult, regimeMult, notionalMult, score)
+	}
 	if score < 0 {
 		score = 0
 	}
-	parts := map[string]float64{
-		"class":         class,
-		"tf":            tf,
-		"event_weight":  ev,
-		"strength":      strength,
-		"quality":       quality,
-		"invert":        invertMult,
-		"regime":        regimeMult,
-		"notional":      notionalMult,
-	}
-	formula := fmt.Sprintf("evt=%s cls%.3f×tf[%s]%.2f×ev%.2f×%.2fbps×q%.2f×inv%.2f×reg%.2f×not%.2f=%.4f",
-		eventKey, class, horizon, tf, ev, strength, quality, invertMult, regimeMult, notionalMult, score)
 	return ScoreResult{
 		Score: score, Parts: parts, Formula: formula,
 		EventKey: eventKey, Horizon: horizon,
 	}
+}
+
+func modeScoreTag(mode string) float64 {
+	switch mode {
+	case "equal":
+		return 1
+	case "truncated_mean":
+		return 2
+	default:
+		return 0
+	}
+}
+
+func truncatedMean(xs []float64, trimFrac float64) float64 {
+	if len(xs) == 0 {
+		return 1
+	}
+	cp := append([]float64(nil), xs...)
+	sort.Float64s(cp)
+	trim := int(math.Floor(float64(len(cp)) * trimFrac))
+	if trim < 0 {
+		trim = 0
+	}
+	if trim*2 >= len(cp) {
+		trim = 0
+	}
+	cp = cp[trim : len(cp)-trim]
+	sum := 0.0
+	for _, v := range cp {
+		sum += v
+	}
+	return sum / float64(len(cp))
 }
 
 func signalStrengthBPS(ctx ScoreContext) float64 {
