@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.35.0-research-six"
+const Version = "0.35.1-breakout-mutex"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

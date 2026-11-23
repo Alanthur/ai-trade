@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.35.0-research-six (2026-11-19): land survey #1–#6 (vol-scale, flip/mid skip, donch vote,
-#   equal-score对照, RV route, meta-label). PAPER only; no funding/RL/LLM. Keep donch 1500/25
-#   + range 3000/40. Prior: 0.34.4 range-donch-cut; 0.34.3 p0-strategy-caps.
+# v0.35.1-breakout-mutex (2026-11-23): range/donch one_symbol_open; donch symbol_set=crypto
+#   (stop Gate US-index range∥donch spray after weekend thaw). Prior: 0.35.0-research-six
+#   survey #1–#6; donch 1500/25 + range 3000/40; 0.34.4 range-donch-cut.
 
 
 market:
@@ -409,6 +409,8 @@ strategies:
     min_open_move_usdt: 5
     max_notional_usdt: 3000
     max_daily_loss_usdt: 40
+    # 11/23: block SPY+QQQ+DIA same-bar spray while ETH (or any) already open.
+    one_symbol_open: true
     range_bars: 20
     breakout_bps: 14
     cooldown_sec: 180
@@ -469,7 +471,8 @@ strategies:
     cooldown_sec: 180
     loss_cooldown_sec: 300
   - name: donchian_breakout
-    symbol_set: all
+    # 11/23: crypto-only — stop Gate US-index mirror vs range (keep ETH exit management).
+    symbol_set: crypto
     venues: [binance, gate]
     qty: "0.001"
     leverage: 100
@@ -477,6 +480,7 @@ strategies:
     # 11/19 P0 decorrelate vs range: cut one side 3000/40 → 1500/25 (keep both legs).
     max_notional_usdt: 1500
     max_daily_loss_usdt: 25
+    one_symbol_open: true
     donchian_period: 20
     # #3 Multi-window Donchian vote (single leg) — do NOT amplify via range∥donch same bar.
     donchian_vote_periods: [10, 20, 40]
