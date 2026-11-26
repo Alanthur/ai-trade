@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.35.1-breakout-mutex (2026-11-23): range/donch one_symbol_open; donch symbol_set=crypto
-#   (stop Gate US-index range∥donch spray after weekend thaw). Prior: 0.35.0-research-six
-#   survey #1–#6; donch 1500/25 + range 3000/40; 0.34.4 range-donch-cut.
+# v0.35.2-p0-tick-st (2026-11-27): tick crypto-only + loss_cooldown 600; supertrend
+#   one_symbol_open; tick+supertrend reject_against_bias (hard-skip against-soft longs).
+# Prior: 0.35.1-breakout-mutex (2026-11-23) range/donch one_symbol + donch crypto-only.
 
 
 market:
@@ -366,13 +366,16 @@ strategies:
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
-    symbol_set: all
+    # 11/27 P0: drop US indices (QQQ/SPY/DIA SL spray in 11-23..26 ledger).
+    symbol_set: crypto
     venues: [binance, gate]
     qty: "0.001"
     leverage: 100
     min_open_move_usdt: 5
     # 11/10 loss leader (multi-SL → day pause) → contrarian invert.
     invert_signals: true
+    # 11/27 P0: hard-skip against-steer opens (was soft ×0.40 against-soft).
+    reject_against_bias: true
     # 11/04: further cut after −18.72 day + 23:43 BTC+ETH dual short (no win-rate claim).
     max_notional_usdt: 2000
     max_daily_loss_usdt: 30
@@ -380,7 +383,8 @@ strategies:
     tick_window: 28
     momentum_bps: 20
     cooldown_sec: 150
-    loss_cooldown_sec: 300
+    # 11/27 P0: 300 → 600 after multi-SL day-loss clusters.
+    loss_cooldown_sec: 600
   - name: mean_reversion
     symbol_set: all
     venues: [binance, gate]
@@ -513,6 +517,10 @@ strategies:
     # 11/18 P0 loss-cap (11/17 −94.8 main drag): was inheriting global 6000/80.
     max_notional_usdt: 2000
     max_daily_loss_usdt: 30
+    # 11/27 P0: block same-bar BTC+ETH (or index) dual opens → dual SL.
+    one_symbol_open: true
+    # 11/27 P0: hard-skip against-steer longs under short bias (was against-soft).
+    reject_against_bias: true
     supertrend_period: 10
     supertrend_mult: 3
     cooldown_sec: 120

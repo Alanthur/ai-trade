@@ -1263,12 +1263,23 @@ func (a *App) skipOpenOneSymbol(b *book, sig strategy.Signal) bool {
 }
 
 // skipOpenAgainstSteerBias rejects opens that fight a clear steering bias when configured.
+// Global signals.steering.reject_against_bias OR per-strategy reject_against_bias enables the hard skip
+// (per-strategy path is the 11/27 P0 tighten for tick_momentum / supertrend while others stay soft).
 // size_mult_max only caps Decision.SizeMultiplier; logged "steer xN" is weight*size_mult.
 func (a *App) skipOpenAgainstSteerBias(id string, sig strategy.Signal) bool {
 	if a.opts.SmokeAutoTrade {
 		return false
 	}
-	if !a.cfg.Signals.Steering.RejectAgainstBiasEnabled() {
+	reject := a.cfg.Signals.Steering.RejectAgainstBiasEnabled()
+	if !reject {
+		for _, b := range a.books {
+			if b != nil && b.id == id && b.cfg.RejectAgainstBiasEnabled() {
+				reject = true
+				break
+			}
+		}
+	}
+	if !reject {
 		return false
 	}
 	if a.signals == nil {
@@ -1329,10 +1340,18 @@ func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
 		mult = 1
 	}
 	scale := w * mult
-	// Soft path when reject_against_bias=false: against-bias opens keep going but
-	// shrink to size_mult_min (sample-gather without full-size fight-the-steer).
+	// Soft path when reject_against_bias=false (global) AND strategy does not hard-reject:
+	// against-bias opens keep going but shrink to size_mult_min. Strategies with
+	// reject_against_bias=true skip soft damp here; skipOpenAgainstSteerBias hard-blocks next.
 	againstNote := ""
-	if !sig.ReduceOnly && !a.cfg.Signals.Steering.RejectAgainstBiasEnabled() &&
+	stratHardReject := false
+	for _, b := range a.books {
+		if b != nil && b.id == id && b.cfg.RejectAgainstBiasEnabled() {
+			stratHardReject = true
+			break
+		}
+	}
+	if !sig.ReduceOnly && !a.cfg.Signals.Steering.RejectAgainstBiasEnabled() && !stratHardReject &&
 		steering.ConflictsOpen(dec.Bias, sig.Side) {
 		min := a.cfg.Signals.Steering.SizeMultMin
 		if min <= 0 {

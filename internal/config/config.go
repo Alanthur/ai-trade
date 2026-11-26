@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.35.1-breakout-mutex"
+const Version = "0.35.2-p0-tick-st"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -1072,6 +1072,10 @@ type StrategyConfig struct {
 	// OneSymbolOpen: when true, reject a new open if this book already holds any other symbol.
 	// Used by us_session_track to block BTC+ETH same-window stacks (nil/false = off).
 	OneSymbolOpen *bool `yaml:"one_symbol_open"`
+	// RejectAgainstBias: when true, hard-skip opens that fight a clear steering long/short
+	// bias for this book only (overrides global signals.steering.reject_against_bias=false
+	// soft-damp path). nil/false = inherit global soft against-soft size damp.
+	RejectAgainstBias *bool `yaml:"reject_against_bias"`
 	// InvertSignals: treat this strategy as a contrarian indicator — flip open side
 	// (buy↔sell) and mirror exit thresholds (paper stop_loss_bps ↔ take_profit_bps,
 	// and abs stop ↔ abs TP when set). nil/false = normal direction. OR'd with
@@ -1123,6 +1127,11 @@ func (s StrategyConfig) VenueAllowlist() []string {
 // OneSymbolOpenEnabled reports whether this strategy allows only one open symbol at a time.
 func (s StrategyConfig) OneSymbolOpenEnabled() bool {
 	return s.OneSymbolOpen != nil && *s.OneSymbolOpen
+}
+
+// RejectAgainstBiasEnabled reports whether this strategy hard-skips against-steer opens.
+func (s StrategyConfig) RejectAgainstBiasEnabled() bool {
+	return s.RejectAgainstBias != nil && *s.RejectAgainstBias
 }
 
 // InvertSignalsEnabled reports whether this strategy flips side + mirrors TP/SL.
@@ -1262,10 +1271,11 @@ func Default() Root {
 			},
 			{
 				// 11/10 autopsy loss leader → invert (contrarian) for PAPER sample.
+				// 11/27 P0: crypto-only + longer loss cooldown; hard-reject against-steer.
 				Name: "tick_momentum", Qty: "0.001", Leverage: 100,
-				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
-				InvertSignals: boolPtr(true),
-				TickWindow: 28, MomentumBPS: 20, CooldownSec: 150, LossCooldownSec: 300,
+				SymbolSet: SymbolSetCrypto, Venues: []string{"binance", "gate"},
+				InvertSignals: boolPtr(true), RejectAgainstBias: boolPtr(true),
+				TickWindow: 28, MomentumBPS: 20, CooldownSec: 150, LossCooldownSec: 600,
 			},
 			{
 				// 11/10 autopsy loss leader → invert.
@@ -1319,8 +1329,10 @@ func Default() Root {
 				CooldownSec: 120, LossCooldownSec: 240,
 			},
 			{
+				// 11/27 P0: one_symbol_open + hard-reject against-steer (stop dual-leg SL spray).
 				Name: "supertrend", Qty: "0.001", Leverage: 100, Enabled: boolPtr(true),
 				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
+				OneSymbolOpen: boolPtr(true), RejectAgainstBias: boolPtr(true),
 				SuperTrendPeriod: 10, SuperTrendMult: 3,
 				CooldownSec: 120, LossCooldownSec: 180,
 			},
