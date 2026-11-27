@@ -193,6 +193,7 @@ func (a *App) tryAutoReset(reason string) {
 		a.log.Error("paper auto-reset ABORTED: review json missing after write", "path", rev.JSONPath, "err", err)
 		return
 	}
+	a.printStrategyScores("auto_reset_review")
 
 	ids := make([]string, 0, len(a.books))
 	for _, b := range a.books {

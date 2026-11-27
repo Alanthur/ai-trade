@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.35.2-p0-tick-st"
+const Version = "0.35.3-strategy-score"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {

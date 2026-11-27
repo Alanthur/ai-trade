@@ -31,6 +31,7 @@ import (
 	"ai-trade/internal/signals/store"
 	"ai-trade/internal/strategy"
 	"ai-trade/internal/strategy/steering"
+	"ai-trade/internal/stratscore"
 	"ai-trade/internal/summary"
 
 	"github.com/shopspring/decimal"
@@ -159,6 +160,9 @@ type App struct {
 	tradeMu   sync.Mutex
 	autoReset autoResetState
 
+	// Per-strategy running scores from closed-trade PnL (persisted under paper dir).
+	scores *stratscore.Store
+
 	// Optional Telegram fill notifications (Nop when disabled / secrets empty).
 	tg notify.Notifier
 	// openAt tracks first open time per strategy+symbol for hold duration on close.
@@ -245,6 +249,24 @@ func New(opts Options) (*App, error) {
 			return nil, fmt.Errorf("daemon: -smoke refuses LIVE mode (would place real orders)")
 		}
 	}
+
+	scorePath := stratscore.Path(paperRoot)
+	scores, err := stratscore.Load(scorePath)
+	if err != nil {
+		return nil, fmt.Errorf("strategy scores: %w", err)
+	}
+	scoreIDs := make([]string, 0, len(strats))
+	for _, s := range strats {
+		scoreIDs = append(scoreIDs, s.Name())
+	}
+	if err := scores.Ensure(scoreIDs); err != nil {
+		return nil, fmt.Errorf("strategy scores ensure: %w", err)
+	}
+	log.Info("strategy scores loaded",
+		"path", scorePath,
+		"strategies", len(scoreIDs),
+		"scores", strings.Join(scores.FormatLines(), " "),
+	)
 
 	books := make([]*book, 0, len(strats))
 	for i, s := range strats {
@@ -411,6 +433,7 @@ func New(opts Options) (*App, error) {
 		fundingCli:      binance.NewFundingClient(),
 		funding:         make(map[exchange.Symbol]float64),
 		tg:              notify.New(cfg.Telegram, log),
+		scores:          scores,
 		openAt:          make(map[string]time.Time),
 		openScores: make(map[string]openScoreRecord),
 	}
@@ -1517,6 +1540,7 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 	if err != nil {
 		return
 	}
+	a.noteStrategyScore(b.id, pnl)
 	a.noteDayRealized(b, pnl)
 	if !pnl.IsNegative() {
 		return
@@ -1524,6 +1548,29 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 	if n, ok := b.strat.(strategy.LossNotifier); ok {
 		n.NotifyLoss(sym, time.Now())
 	}
+}
+
+// noteStrategyScore updates the persisted running score from a close/reduce PnL.
+// Formula: sign(pnl)*max(1, ceil(|pnl|/10)); pnl==0 → no change. Bookkeeping only.
+func (a *App) noteStrategyScore(strategyID string, pnl decimal.Decimal) {
+	if a == nil || a.scores == nil {
+		return
+	}
+	f, _ := pnl.Float64()
+	delta, total, err := a.scores.Apply(strategyID, f)
+	if err != nil {
+		a.log.Warn("strategy score save", "strategy", strategyID, "err", err)
+		return
+	}
+	if delta == 0 {
+		return
+	}
+	a.log.Info("strategy score",
+		"strategy", strategyID,
+		"pnl", pnl.StringFixed(4),
+		"delta", delta,
+		"score", total,
+	)
 }
 
 func (a *App) nowLocal() time.Time {
@@ -1951,7 +1998,22 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		"json", res.JSONPath)
 	fmt.Printf("review day=%s fills=%d by_strategy=%d wrote %s\n",
 		summary.FormatDate(day, a.loc), m.FillCount, len(m.ByStrategy), res.MDPath)
+	a.printStrategyScores("review")
 	return nil
+}
+
+// printStrategyScores logs and prints the persisted per-strategy running scores.
+func (a *App) printStrategyScores(contextLabel string) {
+	if a == nil || a.scores == nil {
+		return
+	}
+	lines := a.scores.FormatLines()
+	joined := strings.Join(lines, " ")
+	a.log.Info("strategy scores",
+		"context", contextLabel,
+		"scores", joined,
+	)
+	fmt.Printf("strategy_scores context=%s %s\n", contextLabel, joined)
 }
 
 // runSmokeAutoTrade waits for a live mark, then forces one paper open per strategy book.

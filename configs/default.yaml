@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.35.2-p0-tick-st (2026-11-27): tick crypto-only + loss_cooldown 600; supertrend
-#   one_symbol_open; tick+supertrend reject_against_bias (hard-skip against-soft longs).
-# Prior: 0.35.1-breakout-mutex (2026-11-23) range/donch one_symbol + donch crypto-only.
+# v0.35.3-strategy-score (2026-11-27): persist per-strategy close PnL scores
+#   (sign*ceil(|pnl|/10)); print on review. Prior: 0.35.2-p0-tick-st (tick crypto-only,
+#   supertrend one_symbol, reject_against_bias hard-skip).
 
 
 market:
