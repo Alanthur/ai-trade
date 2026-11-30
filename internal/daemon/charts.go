@@ -232,9 +232,12 @@ func (a *App) initCharts() {
 				a.log.Warn("persist 5m ohlc", "symbol", b.Symbol, "err", err)
 			}
 		}
-		if a.regime != nil {
-			if px := parseCloseFloat(b.Close); px > 0 {
+		if px := parseCloseFloat(b.Close); px > 0 {
+			if a.regime != nil {
 				a.regime.Observe5mClose(b.Symbol, px)
+			}
+			if a.usPrice != nil && isUSIndexTradeSymbol(b.Symbol) {
+				a.usPrice.Observe5mClose(b.Symbol, px)
 			}
 		}
 	}

@@ -148,11 +148,9 @@ func (a *App) storedOpenScore(strategyID string, sym exchange.Symbol) (openScore
 func (a *App) buildScoreContext(b *book, sig strategy.Signal, qty, mark float64) ScoreContext {
 	reg := strategy.MarketUnknown
 	allow := true
-	if a.regime != nil && a.regime.Enabled() {
-		ok, r := a.regime.AllowOpen(b.id)
-		allow = ok
-		reg = r
-	}
+	ok, r := a.regimeAllowsOpen(b.id, false, sig.Symbol)
+	allow = ok
+	reg = r
 	minEdge := a.minEdgeBPS
 	if minEdge <= 0 {
 		minEdge = a.cfg.Paper.EdgeBPS()
@@ -218,11 +216,9 @@ func (a *App) scoreHeldLeg(b *book, sym exchange.Symbol, side paper.PositionSide
 	}
 	reg := strategy.MarketUnknown
 	allow := true
-	if a.regime != nil && a.regime.Enabled() {
-		ok, r := a.regime.AllowOpen(b.id)
-		allow, reg = ok, r
-	} else if a.regime != nil {
-		_, reg = a.regime.AllowOpen(b.id)
+	ok, r := a.regimeAllowsOpen(b.id, false, sym)
+	allow, reg = ok, r
+	if !allow && reg != strategy.MarketUnknown {
 		allow = regimeClassAligned(b.id, reg)
 	}
 	minEdge := a.minEdgeBPS

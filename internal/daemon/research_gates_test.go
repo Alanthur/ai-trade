@@ -102,7 +102,7 @@ func TestFlipCooldownHardSkip(t *testing.T) {
 	// Clear then set flip time by recording via Refresh after building opposite structure.
 	a := &App{cfg: cfg, regime: eng}
 	// Manually exercise LastFlipAt path: if never flipped, no block.
-	skip, _ := a.flipCooldownBlocks(time.Now())
+	skip, _ := a.flipCooldownBlocks(time.Now(), "BTCUSDT")
 	if skip && eng.LastFlipAt().IsZero() {
 		t.Fatal("no flip → should not block")
 	}
