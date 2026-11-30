@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-trade/internal/exchange"
 	"ai-trade/internal/strategy"
 )
 
@@ -24,8 +25,8 @@ func (a *App) researchOpenGate(b *book, sig strategy.Signal) (skip bool, reason 
 		now = a.opts.Clock.Now()
 	}
 
-	// #2 flip / flicker cooldown (hard_skip mode).
-	if skip, why := a.flipCooldownBlocks(now); skip {
+	// #2 flip / flicker cooldown (hard_skip mode). US uses GEX/usPrice flip clock.
+	if skip, why := a.flipCooldownBlocks(now, sig.Symbol); skip {
 		return true, why
 	}
 
@@ -45,9 +46,25 @@ func (a *App) researchOpenGate(b *book, sig strategy.Signal) (skip bool, reason 
 	return false, ""
 }
 
-func (a *App) flipCooldownBlocks(now time.Time) (bool, string) {
+func (a *App) flipCooldownBlocks(now time.Time, symbol exchange.Symbol) (bool, string) {
 	fc := a.cfg.Research.FlipCooldown
 	if !fc.FlipCooldownEnabled() || fc.ModeOrDefault() != "hard_skip" {
+		return false, ""
+	}
+	if isUSIndexTradeSymbol(symbol) {
+		var flipAt time.Time
+		if a.usGEX != nil && a.usGEX.Enabled() {
+			flipAt = a.usGEX.LastFlipAt()
+		} else if a.usPrice != nil {
+			flipAt = a.usPrice.LastFlipAt()
+		}
+		if !flipAt.IsZero() && fc.AfterFlipMin > 0 {
+			until := flipAt.Add(time.Duration(fc.AfterFlipMin) * time.Minute)
+			if now.Before(until) {
+				return true, fmt.Sprintf("us_flip_cooldown until=%s after_flip_min=%d",
+					until.Format(time.RFC3339), fc.AfterFlipMin)
+			}
+		}
 		return false, ""
 	}
 	if a.regime == nil || !a.regime.Enabled() {
@@ -127,10 +144,10 @@ func (a *App) metaLabelBlocks(b *book, sig strategy.Signal, rvPct float64, rvOK 
 		return true, fmt.Sprintf("meta_label_edge edge=%.2fbps < need=%.2f (rt=%.2f+cushion=%.2f)",
 			edge, need, rtCost, ml.MinEdgeOverCostBPS)
 	}
-	if ml.RequireAlign() && a.regime != nil && a.regime.Enabled() {
-		ok, reg := a.regime.AllowOpen(b.id)
+	if ml.RequireAlign() {
+		ok, reg := a.regimeAllowsOpen(b.id, false, sig.Symbol)
 		if !ok {
-			return true, fmt.Sprintf("meta_label_regime_misalign strategy=%s regime=%s", b.id, reg.String())
+			return true, fmt.Sprintf("meta_label_regime_misalign strategy=%s regime=%s symbol=%s", b.id, reg.String(), sig.Symbol)
 		}
 	}
 	if rvOK {

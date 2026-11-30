@@ -3,12 +3,15 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"ai-trade/internal/config"
 	"ai-trade/internal/exchange"
+	"ai-trade/internal/exchange/gate"
+	"ai-trade/internal/gex"
 	"ai-trade/internal/strategy"
 	"ai-trade/internal/strategy/steering"
 )
@@ -56,6 +59,66 @@ func (a *App) initRegime() {
 					a.regime.Observe5mClose(sym, px)
 					// Also seed mark history so first 60s refresh is not stuck on unknown.
 					a.regime.ObserveMark(sym, px)
+				}
+			}
+		}
+	}
+	a.initUSGEX()
+}
+
+func (a *App) initUSGEX() {
+	gc := a.cfg.GEX
+	// Always isolate US from news-blended crypto regime when GEX block is present/default-on.
+	if !gc.GEXEnabled() {
+		return
+	}
+	cfg := gex.USConfig{
+		Enabled:             true,
+		Provider:            gc.Provider,
+		Symbols:             append([]string(nil), gc.Symbols...),
+		MaxDTE:              gc.MaxDTEDays,
+		PollSec:             gc.PollSec,
+		PersistDir:          gc.PersistDir,
+		PositiveThreshold:   gc.PositiveThreshold,
+		NegativeThreshold:   gc.NegativeThreshold,
+		ConfirmRefreshes:    gc.ConfirmRefreshes,
+		Fallback:            gc.Fallback,
+		Allow:               gc.Allow,
+	}
+	a.usGEX = gex.NewUSGate(cfg)
+
+	// News-free US price-structure fallback engine (SPY marks; poly weight forced 0).
+	usAllow := gc.Allow
+	if usAllow == nil {
+		usAllow = gex.DefaultUSConfig().Allow
+	}
+	usEngCfg := strategy.EngineConfig{
+		Enabled:          true,
+		RefreshSec:       a.cfg.Regime.RefreshSec,
+		FlattenOnFlip:    false,
+		PriceWeight:      1.0,
+		PolyNewsWeight:   0.0, // never news for US fallback
+		FastWindow:       a.cfg.Regime.FastWindow,
+		SlowWindow:       a.cfg.Regime.SlowWindow,
+		TrendSepBPS:      a.cfg.Regime.TrendSepBPS,
+		ChopSepBPS:       a.cfg.Regime.ChopSepBPS,
+		ATRWindow:        a.cfg.Regime.ATRWindow,
+		ATRTrendMin:      a.cfg.Regime.ATRTrendMin,
+		BBPeriod:         a.cfg.Regime.BBPeriod,
+		BBWidthChop:      a.cfg.Regime.BBWidthChop,
+		ConfirmRefreshes: a.cfg.Regime.ConfirmRefreshes,
+		ScoreEnter:       a.cfg.Regime.ScoreEnter,
+		ScoreExit:        a.cfg.Regime.ScoreExit,
+		Allow:            usAllow,
+	}
+	a.usPrice = strategy.NewRegimeEngine(usEngCfg, exchange.Symbol("SPYUSDT"))
+	if a.bars != nil {
+		for _, s := range []string{"SPYUSDT", "QQQUSDT", "DIAUSDT"} {
+			sym := exchange.Symbol(s)
+			for _, bar := range a.bars.RecentOHLC(sym, 0, false) {
+				if px := parseCloseFloat(bar.Close); px > 0 {
+					a.usPrice.Observe5mClose(sym, px)
+					a.usPrice.ObserveMark(sym, px)
 				}
 			}
 		}
@@ -124,12 +187,69 @@ func (a *App) refreshRegime(ctx context.Context, bootstrap bool) {
 			"confirm", confirm,
 		)
 	}
+	// Keep US price-structure fallback warm (no news bias).
+	if a.usPrice != nil && a.usPrice.Enabled() {
+		usSnap := a.usPrice.Refresh(time.Now())
+		if a.usGEX != nil {
+			a.usGEX.SetPriceFallback(usSnap.Regime)
+		}
+	}
+}
+
+func (a *App) gexLoop(ctx context.Context) {
+	if a.usGEX == nil || !a.usGEX.Enabled() {
+		return
+	}
+	a.refreshGEX(ctx, true)
+	t := time.NewTicker(a.usGEX.PollInterval())
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			a.refreshGEX(ctx, false)
+		}
+	}
+}
+
+func (a *App) refreshGEX(ctx context.Context, bootstrap bool) {
+	if a.usGEX == nil {
+		return
+	}
+	if a.usPrice != nil && a.usPrice.Enabled() {
+		a.usGEX.SetPriceFallback(a.usPrice.CurrentRegime())
+	}
+	snap := a.usGEX.Refresh(ctx, time.Now().UTC())
+	dir := a.usGEX.PersistDir()
+	if dir != "" && !filepath.IsAbs(dir) {
+		dir = resolvePath(dir)
+	}
+	if dir != "" {
+		if err := gex.PersistSnapshot(dir, snap); err != nil {
+			a.log.Warn("gex persist failed", "err", err, "dir", dir)
+		}
+	}
+	reg := a.usGEX.CurrentRegime()
+	a.log.Info("gex us regime",
+		"bootstrap", bootstrap,
+		"ok", snap.OK,
+		"provider", snap.Provider,
+		"net_gex", fmt.Sprintf("%.0f", snap.NetGEX),
+		"net_gex_bn", fmt.Sprintf("%+.3f", snap.NetGEXBn),
+		"sign", snap.Sign,
+		"hint", snap.RegimeHint,
+		"us_regime", reg.String(),
+		"err", snap.Err,
+		"notes", strings.Join(snap.SourceNotes, "; "),
+	)
 }
 
 func (a *App) applySteeringBiasToRegime(d steering.Decision) {
 	if a.regime == nil || !a.regime.Enabled() {
 		return
 	}
+	// Crypto-only: never fold news/poly into US GEX / usPrice engines.
 	a.regime.SetBias(strategy.BiasInput{
 		Bias:       d.Bias,
 		Aligned:    d.Aligned,
@@ -139,10 +259,23 @@ func (a *App) applySteeringBiasToRegime(d steering.Decision) {
 	})
 }
 
-// regimeAllowsOpen gates new opens against the central allowlist.
-// Reduce-only / exits are never blocked by regime.
-func (a *App) regimeAllowsOpen(strategyID string, reduceOnly bool) (bool, strategy.MarketRegime) {
-	if reduceOnly || a.regime == nil || !a.regime.Enabled() {
+// regimeAllowsOpen gates new opens. US-index symbols use GEX (or price fallback);
+// crypto keeps the central BTC+news/poly regime.
+func (a *App) regimeAllowsOpen(strategyID string, reduceOnly bool, symbol exchange.Symbol) (bool, strategy.MarketRegime) {
+	if reduceOnly {
+		return true, strategy.MarketUnknown
+	}
+	if isUSIndexTradeSymbol(symbol) {
+		if a.usGEX != nil && a.usGEX.Enabled() {
+			return a.usGEX.AllowOpen(strategyID)
+		}
+		if a.usPrice != nil && a.usPrice.Enabled() {
+			return a.usPrice.AllowOpen(strategyID)
+		}
+		// No US gate configured → fail closed (deny) rather than inherit news-blended crypto regime.
+		return false, strategy.MarketUnknown
+	}
+	if a.regime == nil || !a.regime.Enabled() {
 		return true, strategy.MarketUnknown
 	}
 	return a.regime.AllowOpen(strategyID)
@@ -180,6 +313,23 @@ func (a *App) flattenMismatchedOnRegimeFlip(ctx context.Context, reg strategy.Ma
 				"strategy", b.id, "symbol", pv.Symbol, "regime", reg.String(),
 				"order_id", ack.OrderID)
 		}
+	}
+}
+
+func isUSIndexTradeSymbol(sym exchange.Symbol) bool {
+	up := strings.ToUpper(strings.TrimSpace(string(sym)))
+	if up == "" {
+		return false
+	}
+	if gate.IsCFDSymbol(exchange.Symbol(up)) {
+		return true
+	}
+	switch up {
+	case "SPYUSDT", "SPY", "QQQUSDT", "QQQ", "DIAUSDT", "DIA",
+		"US500", "US500USDT", "NAS100", "NAS100USDT", "US30", "US30USDT":
+		return true
+	default:
+		return false
 	}
 }
 

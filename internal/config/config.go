@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.35.3-strategy-score"
+const Version = "0.36.0-gex-us-regime"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -38,7 +38,10 @@ type Root struct {
 	// USEquity configures free public US index/ETF lead polling for us_session_track.
 	USEquity USEquityConfig `yaml:"us_equity"`
 	// Regime is the central trend_up/trend_down/ranging classifier + strategy allowlists.
+	// Primary = crypto (BTC) + optional news/poly blend. US-index opens use GEX instead.
 	Regime RegimeGatingConfig `yaml:"regime"`
+	// GEX configures dealer-gamma US-index regime (SPY/QQQ options); news-free for US path.
+	GEX GEXConfig `yaml:"gex"`
 	// Research holds PAPER learnable levers (#1–#6 from strategy-research survey). No funding/RL/LLM.
 	Research ResearchConfig `yaml:"research"`
 	// Telegram optional async trade fill notifications (open/close) to groups and/or DMs.
@@ -573,6 +576,39 @@ func (r RegimeGatingConfig) RegimeEnabled() bool {
 		return true
 	}
 	return *r.Enabled
+}
+
+// GEXConfig drives US-index vol-vs-trend gating from options dealer gamma (GEX).
+// Crypto keeps regime + news/poly; US fails closed to price_structure (never news).
+type GEXConfig struct {
+	Enabled *bool `yaml:"enabled"`
+	// Provider: cboe (default; free delayed CDN, no API key). yahoo crumb is flaky — not default.
+	Provider string `yaml:"provider"`
+	// Symbols are ETF option underlyings (SPY≈S&P500, QQQ≈Nasdaq-100).
+	Symbols []string `yaml:"symbols"`
+	// MaxDTEDays keeps nearest ~1 week expiries (0 = include expiry day).
+	MaxDTEDays int `yaml:"max_dte_days"`
+	// PollSec refresh interval (default 300).
+	PollSec int `yaml:"poll_sec"`
+	// PersistDir stores latest.json + daily JSONL under data/ (paper-safe).
+	PersistDir string `yaml:"persist_dir"`
+	// PositiveThreshold / NegativeThreshold on net GEX (USD per 1% move). Default 0.
+	PositiveThreshold float64 `yaml:"positive_threshold"`
+	NegativeThreshold float64 `yaml:"negative_threshold"`
+	// ConfirmRefreshes hysteresis before committing US regime (default 2).
+	ConfirmRefreshes int `yaml:"confirm_refreshes"`
+	// Fallback: price_structure (default) | unknown. Never news/poly for US.
+	Fallback string `yaml:"fallback"`
+	// Allow maps ranging|trend|trend_up|trend_down|unknown → strategy ids for US opens.
+	Allow map[string][]string `yaml:"allow"`
+}
+
+// GEXEnabled reports whether US GEX gating is on (default true).
+func (g GEXConfig) GEXEnabled() bool {
+	if g.Enabled == nil {
+		return true
+	}
+	return *g.Enabled
 }
 
 // USEquityConfig is the Phase-1 US cash-session lead (signal only; still crypto paper).
@@ -1385,6 +1421,7 @@ func Default() Root {
 		Charts:   defaultCharts(),
 		USEquity: defaultUSEquity(),
 		Regime:   defaultRegime(),
+		GEX:      defaultGEX(),
 		Telegram: defaultTelegram(),
 	}
 }
@@ -1431,6 +1468,38 @@ func defaultRegime() RegimeGatingConfig {
 		Allow: map[string][]string{
 			"trend_up":   append([]string(nil), trendPack...),
 			"trend_down": append([]string(nil), trendPack...),
+			"ranging":    append([]string(nil), rangePack...),
+			"unknown":    {},
+		},
+	}
+}
+
+func defaultGEX() GEXConfig {
+	on := true
+	trendPack := []string{
+		"ma_crossover", "ema_cross", "macd_cross", "donchian_breakout",
+		"range_breakout", "supertrend",
+		"short_term_reversal", "overnight_fade", "macro_event_scalp",
+	}
+	rangePack := []string{
+		"mean_reversion", "rsi_reversion", "bollinger_bounce",
+		"short_term_reversal", "overnight_fade", "macro_event_scalp",
+	}
+	return GEXConfig{
+		Enabled:             &on,
+		Provider:            "cboe",
+		Symbols:             []string{"SPY", "QQQ"},
+		MaxDTEDays:          7,
+		PollSec:             300,
+		PersistDir:          "data/gex",
+		PositiveThreshold:   0,
+		NegativeThreshold:   0,
+		ConfirmRefreshes:    2,
+		Fallback:            "price_structure",
+		Allow: map[string][]string{
+			"trend_up":   append([]string(nil), trendPack...),
+			"trend_down": append([]string(nil), trendPack...),
+			"trend":      append([]string(nil), trendPack...),
 			"ranging":    append([]string(nil), rangePack...),
 			"unknown":    {},
 		},
@@ -1680,6 +1749,7 @@ func mergeRoot(base, overlay Root) Root {
 	out.Charts = mergeCharts(out.Charts, overlay.Charts)
 	out.USEquity = mergeUSEquity(out.USEquity, overlay.USEquity)
 	out.Regime = mergeRegime(out.Regime, overlay.Regime)
+	out.GEX = mergeGEX(out.GEX, overlay.GEX)
 	out.Research = mergeResearch(out.Research, overlay.Research)
 	out.Telegram = mergeTelegram(out.Telegram, overlay.Telegram)
 	out.Execution = mergeExecution(out.Execution, overlay.Execution)
@@ -1859,6 +1929,44 @@ func mergeExchange(base, overlay ExchangeConfig) ExchangeConfig {
 	}
 	if overlay.Gate.UseTestnet {
 		out.Gate.UseTestnet = true
+	}
+	return out
+}
+
+func mergeGEX(base, overlay GEXConfig) GEXConfig {
+	out := base
+	if overlay.Enabled != nil {
+		out.Enabled = overlay.Enabled
+	}
+	if overlay.Provider != "" {
+		out.Provider = overlay.Provider
+	}
+	if len(overlay.Symbols) > 0 {
+		out.Symbols = overlay.Symbols
+	}
+	if overlay.MaxDTEDays != 0 {
+		out.MaxDTEDays = overlay.MaxDTEDays
+	}
+	if overlay.PollSec != 0 {
+		out.PollSec = overlay.PollSec
+	}
+	if overlay.PersistDir != "" {
+		out.PersistDir = overlay.PersistDir
+	}
+	if overlay.PositiveThreshold != 0 {
+		out.PositiveThreshold = overlay.PositiveThreshold
+	}
+	if overlay.NegativeThreshold != 0 {
+		out.NegativeThreshold = overlay.NegativeThreshold
+	}
+	if overlay.ConfirmRefreshes != 0 {
+		out.ConfirmRefreshes = overlay.ConfirmRefreshes
+	}
+	if overlay.Fallback != "" {
+		out.Fallback = overlay.Fallback
+	}
+	if overlay.Allow != nil {
+		out.Allow = overlay.Allow
 	}
 	return out
 }
@@ -2164,6 +2272,7 @@ func applyDefaults(cfg *Root) {
 	applyChartsDefaults(&cfg.Charts)
 	applyUSEquityDefaults(&cfg.USEquity)
 	applyRegimeDefaults(&cfg.Regime)
+	applyGEXDefaults(&cfg.GEX)
 	applyResearchDefaults(&cfg.Research)
 	applyTelegramDefaults(&cfg.Telegram)
 	applyDirectionGateDefaults(&cfg.Execution.DirectionGate)
@@ -2277,6 +2386,43 @@ func applyExchangeDefaults(e *ExchangeConfig) {
 	}
 	if strings.TrimSpace(e.Gate.Settle) == "" {
 		e.Gate.Settle = def.Gate.Settle
+	}
+}
+
+func applyGEXDefaults(g *GEXConfig) {
+	def := defaultGEX()
+	if g.Enabled == nil {
+		g.Enabled = def.Enabled
+	}
+	if strings.TrimSpace(g.Provider) == "" {
+		g.Provider = def.Provider
+	}
+	if len(g.Symbols) == 0 {
+		g.Symbols = append([]string(nil), def.Symbols...)
+	}
+	if g.MaxDTEDays <= 0 {
+		g.MaxDTEDays = def.MaxDTEDays
+	}
+	if g.PollSec <= 0 {
+		g.PollSec = def.PollSec
+	}
+	if strings.TrimSpace(g.PersistDir) == "" {
+		g.PersistDir = def.PersistDir
+	}
+	if g.ConfirmRefreshes <= 0 {
+		g.ConfirmRefreshes = def.ConfirmRefreshes
+	}
+	if strings.TrimSpace(g.Fallback) == "" {
+		g.Fallback = def.Fallback
+	}
+	if g.Allow == nil {
+		g.Allow = def.Allow
+	} else {
+		for k, v := range def.Allow {
+			if _, ok := g.Allow[k]; !ok {
+				g.Allow[k] = append([]string(nil), v...)
+			}
+		}
 	}
 }
 

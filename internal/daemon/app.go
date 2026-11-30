@@ -20,6 +20,7 @@ import (
 	"ai-trade/internal/exchange/binance"
 	"ai-trade/internal/exchange/gate"
 	"ai-trade/internal/exchange/usstock"
+	"ai-trade/internal/gex"
 	"ai-trade/internal/market"
 	"ai-trade/internal/notify"
 	"ai-trade/internal/paper"
@@ -150,7 +151,11 @@ type App struct {
 	usLead *usstock.LeadPoller
 
 	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.
+	// Crypto primary (BTC) may blend news/poly. US-index opens use usGEX instead.
 	regime *strategy.RegimeEngine
+	// usGEX: dealer-gamma US regime (SPY/QQQ). usPrice: news-free SPY structure fallback.
+	usGEX   *gex.USGate
+	usPrice *strategy.RegimeEngine
 
 	// 5m (or configured) OHLC aggregation + optional JSON persist + PNG scheduler.
 	bars       *market.BarAggregator
@@ -742,10 +747,15 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.USEquity.LookbackMin, a.cfg.USEquity.ReturnBPS, a.cfg.USEquity.PollSec)
 	}
 	if a.regime != nil && a.regime.Enabled() {
-		fmt.Printf("regime=on refresh=%ds confirm=%d score_enter=%.2f score_exit=%.2f flatten_on_flip=%v weights price=%.2f poly_news=%.2f (commit gates opens; flicker logged)\n",
+		fmt.Printf("regime=on refresh=%ds confirm=%d score_enter=%.2f score_exit=%.2f flatten_on_flip=%v weights price=%.2f poly_news=%.2f (crypto commit gates; flicker logged)\n",
 			a.cfg.Regime.RefreshSec, a.cfg.Regime.ConfirmRefreshes,
 			a.cfg.Regime.ScoreEnter, a.cfg.Regime.ScoreExit, a.cfg.Regime.FlattenOnFlip,
 			a.cfg.Regime.PriceWeight, a.cfg.Regime.PolyNewsWeight)
+	}
+	if a.usGEX != nil && a.usGEX.Enabled() {
+		fmt.Printf("gex_us=on provider=%s symbols=%s max_dte=%dd poll=%ds persist=%s fallback=%s (US opens; news/poly excluded)\n",
+			a.cfg.GEX.Provider, strings.Join(a.cfg.GEX.Symbols, ","),
+			a.cfg.GEX.MaxDTEDays, a.cfg.GEX.PollSec, resolvePath(a.cfg.GEX.PersistDir), a.cfg.GEX.Fallback)
 	}
 	fmt.Printf("min_open_move_usdt paper_default=%.0f per_strategy=%s\n",
 		a.cfg.Paper.OpenMoveFloor(), a.minOpenMoveSummary())
@@ -831,6 +841,13 @@ func (a *App) Run(ctx context.Context) error {
 		go func() {
 			defer wg.Done()
 			a.regimeLoop(ctx)
+		}()
+	}
+	if a.usGEX != nil && a.usGEX.Enabled() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			a.gexLoop(ctx)
 		}()
 	}
 	if a.bars != nil && a.cfg.Charts.ChartsEnabled() && !a.opts.SmokeChart {
@@ -975,8 +992,12 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 				for _, b := range a.books {
 					b.engine.UpdateMark(m.Symbol, d)
 				}
+				px := d.InexactFloat64()
 				if a.regime != nil {
-					a.regime.ObserveMark(m.Symbol, d.InexactFloat64())
+					a.regime.ObserveMark(m.Symbol, px)
+				}
+				if a.usPrice != nil && isUSIndexTradeSymbol(m.Symbol) {
+					a.usPrice.ObserveMark(m.Symbol, px)
 				}
 			}
 			n := a.markCount.Add(1)
@@ -1096,9 +1117,13 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 			if a.skipOpenOneSymbol(b, sig) {
 				continue
 			}
-			if ok, reg := a.regimeAllowsOpen(b.id, false); !ok {
-				a.log.Info(fmt.Sprintf("regime gate: strategy=%s regime=%s", b.id, reg.String()),
-					"strategy", b.id, "regime", reg.String(), "symbol", sig.Symbol, "side", sig.Side,
+			if ok, reg := a.regimeAllowsOpen(b.id, false, sig.Symbol); !ok {
+				path := "crypto"
+				if isUSIndexTradeSymbol(sig.Symbol) {
+					path = "gex_us"
+				}
+				a.log.Info(fmt.Sprintf("regime gate: strategy=%s regime=%s path=%s", b.id, reg.String(), path),
+					"strategy", b.id, "regime", reg.String(), "path", path, "symbol", sig.Symbol, "side", sig.Side,
 					"reason", sig.Reason)
 				continue
 			}
