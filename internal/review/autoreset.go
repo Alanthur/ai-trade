@@ -26,6 +26,14 @@ type AutoResetOptions struct {
 	Loc        *time.Location
 	DayCut     string
 	Version    string
+	// ConfigHash stable whitelist hash for evidence.config_hash.
+	ConfigHash string
+	// GEXSummary optional segment GEX fingerprint; when nil, load from GEXDir.
+	GEXSummary *GEXSummary
+	// GEXDir used when GEXSummary is nil.
+	GEXDir string
+	// StrategyScoresPath pointer written into evidence.strategy_scores.path.
+	StrategyScoresPath string
 	// BookEquities optional per-strategy equity lines for the markdown dump.
 	BookEquities []BookEquityLine
 }
@@ -63,6 +71,7 @@ type AutoResetReport struct {
 	BookEquities []BookEquityLine    `json:"book_equities,omitempty"`
 	Fills       []paper.Fill         `json:"fills"`
 	Version     string               `json:"version,omitempty"`
+	Evidence    Evidence             `json:"evidence"`
 	Note        string               `json:"note"`
 }
 
@@ -119,6 +128,15 @@ func GenerateAutoReset(opts AutoResetOptions) (AutoResetResult, error) {
 		DayCut:      opts.DayCut,
 	})
 
+	gexSum := opts.GEXSummary
+	if gexSum == nil {
+		gexSum = LoadGEXSummary(opts.GEXDir)
+	}
+	scoresPath := opts.StrategyScoresPath
+	if strings.TrimSpace(scoresPath) == "" {
+		scoresPath = DefaultStrategyScoresPath(opts.PaperDir)
+	}
+
 	rep := AutoResetReport{
 		Kind:         "paper_auto_reset",
 		GeneratedAt:  time.Now().In(opts.Loc),
@@ -133,6 +151,7 @@ func GenerateAutoReset(opts AutoResetOptions) (AutoResetResult, error) {
 		BookEquities: opts.BookEquities,
 		Fills:        fills,
 		Version:      opts.Version,
+		Evidence:     BuildEvidence(opts.Version, opts.ConfigHash, scoresPath, gexSum),
 		Note:         "Segment review written BEFORE archive+reset. If this file is missing, reset must not proceed.",
 	}
 
@@ -238,6 +257,8 @@ func writeAutoResetMarkdown(path string, rep AutoResetReport) error {
 	fmt.Fprintf(&b, "- reason=`%s`\n", rep.Reason)
 	b.WriteString("- 下一步：归档 `data/paper/<strategy>/` → `data/paper/_archive/<stamp>/`，各账本重置为 `initial_equity_usdt`。\n")
 	b.WriteString("- daemon 不退出；热重置后继续纸交易。\n\n")
+
+	b.WriteString(FormatEvidenceMarkdown(rep.Evidence))
 
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {

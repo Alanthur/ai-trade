@@ -1992,6 +1992,39 @@ func (a *App) trackHold(strategyID string, sym exchange.Symbol, action string, n
 	}
 }
 
+// reviewGEXSummary builds the readonly GEX fingerprint for day-end / auto-reset evidence.
+// Prefers the live gate snapshot; falls back to data/gex/latest.json.
+func (a *App) reviewGEXSummary() *review.GEXSummary {
+	if a != nil && a.usGEX != nil {
+		if snap, ok := a.usGEX.LatestSnapshot(); ok {
+			regime := strings.TrimSpace(snap.CommittedRegime)
+			if regime == "" {
+				regime = a.usGEX.CurrentRegime().String()
+			}
+			if regime == "" {
+				regime = strings.TrimSpace(snap.RegimeHint)
+			}
+			return &review.GEXSummary{
+				Flip:          snap.Flip,
+				FlipOK:        snap.FlipOK,
+				InFlipBand:    snap.InFlipBand,
+				BandHold:      snap.BandHold,
+				Sign:          snap.Sign,
+				Regime:        regime,
+				Spot:          snap.Spot,
+				DistToFlipPct: snap.DistToFlipPct,
+				At:            snap.At,
+				Source:        "live",
+			}
+		}
+	}
+	dir := ""
+	if a != nil {
+		dir = resolvePath(a.cfg.GEX.PersistDir)
+	}
+	return review.LoadGEXSummary(dir)
+}
+
 func (a *App) generateReview(ctx context.Context, day time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -2005,8 +2038,9 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		}
 		notes = "strategies=[" + strings.Join(parts, ", ") + "] short-horizon paper HFT (WS mark/aggTrade/1m)"
 	}
+	paperDir := resolvePath(a.cfg.Daemon.PaperDir)
 	res, err := review.Generate(review.Options{
-		PaperDir:               resolvePath(a.cfg.Daemon.PaperDir),
+		PaperDir:               paperDir,
 		OutDir:                 outDir,
 		Date:                   day,
 		Loc:                    a.loc,
@@ -2015,6 +2049,10 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		RunComparisonNotes:     a.opts.CompareNotes,
 		Version:                config.Version,
 		SignalsDir:             resolvePath(a.cfg.Signals.Dir),
+		ConfigHash:             config.ConfigEvidenceHash(a.cfg),
+		GEXSummary:             a.reviewGEXSummary(),
+		GEXDir:                 resolvePath(a.cfg.GEX.PersistDir),
+		StrategyScoresPath:     review.DefaultStrategyScoresPath(paperDir),
 	})
 	if err != nil {
 		return err
