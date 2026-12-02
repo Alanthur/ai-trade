@@ -27,6 +27,8 @@ type Report struct {
 	Version            string `json:"version,omitempty"`
 	// SignalsNotes summarizes news/Polymarket steering snapshots that influenced the day.
 	SignalsNotes string `json:"signals_notes,omitempty"`
+	// Evidence is the readonly day-end fingerprint (config_hash / version / gex / scores pointer).
+	Evidence Evidence `json:"evidence"`
 }
 
 // Options controls report generation.
@@ -42,6 +44,14 @@ type Options struct {
 	Version                string
 	// SignalsDir is data/signals; when set, load that day's news/poly/steering JSONL into the report.
 	SignalsDir string
+	// ConfigHash is the stable whitelist hash of strategy toggles / notional caps / research / gex knobs.
+	ConfigHash string
+	// GEXSummary optional prebuilt end-of-day GEX fingerprint; when nil, load from GEXDir.
+	GEXSummary *GEXSummary
+	// GEXDir is data/gex (or cfg.gex.persist_dir); used when GEXSummary is nil.
+	GEXDir string
+	// StrategyScoresPath pointer written into evidence.strategy_scores.path.
+	StrategyScoresPath string
 }
 
 // Result paths written to disk.
@@ -99,6 +109,15 @@ func Generate(opts Options) (Result, error) {
 
 	sigNotes := buildSignalsNotes(opts.SignalsDir, opts.Date, opts.Loc)
 
+	gexSum := opts.GEXSummary
+	if gexSum == nil {
+		gexSum = LoadGEXSummary(opts.GEXDir)
+	}
+	scoresPath := opts.StrategyScoresPath
+	if strings.TrimSpace(scoresPath) == "" {
+		scoresPath = DefaultStrategyScoresPath(opts.PaperDir)
+	}
+
 	rep := Report{
 		GeneratedAt:            time.Now(),
 		SourceDir:              opts.PaperDir,
@@ -109,6 +128,7 @@ func Generate(opts Options) (Result, error) {
 		RunComparisonNotes:     opts.RunComparisonNotes,
 		Version:                opts.Version,
 		SignalsNotes:           sigNotes,
+		Evidence:               BuildEvidence(opts.Version, opts.ConfigHash, scoresPath, gexSum),
 	}
 
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
@@ -301,6 +321,8 @@ func writeMarkdown(path string, rep Report) error {
 		b.WriteString(rep.SignalsNotes)
 		b.WriteString("\n")
 	}
+
+	b.WriteString(FormatEvidenceMarkdown(rep.Evidence))
 
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, []byte(b.String()), 0o644); err != nil {

@@ -75,6 +75,10 @@ func main() {
 	fmt.Printf("day=%s tz=%s paper=%s out=%s\n",
 		summary.FormatDate(day, loc), cfg.Timezone.DayCut, pDir, oDir)
 
+	gexDir := resolvePath(cfg.GEX.PersistDir)
+	if strings.TrimSpace(gexDir) == "" {
+		gexDir = resolvePath("data/gex")
+	}
 	res, err := review.Generate(review.Options{
 		PaperDir:               pDir,
 		OutDir:                 oDir,
@@ -85,6 +89,9 @@ func main() {
 		StrategyParameterNotes: *strategyNotes,
 		RunComparisonNotes:     *compareNotes,
 		Version:                config.Version,
+		ConfigHash:             config.ConfigEvidenceHash(cfg),
+		GEXDir:                 gexDir,
+		StrategyScoresPath:     review.DefaultStrategyScoresPath(pDir),
 	})
 	if err != nil {
 		log.Error("generate", "err", err)
