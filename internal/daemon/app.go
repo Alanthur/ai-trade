@@ -753,9 +753,14 @@ func (a *App) Run(ctx context.Context) error {
 			a.cfg.Regime.PriceWeight, a.cfg.Regime.PolyNewsWeight)
 	}
 	if a.usGEX != nil && a.usGEX.Enabled() {
-		fmt.Printf("gex_us=on provider=%s symbols=%s max_dte=%dd poll=%ds persist=%s fallback=%s (US opens; news/poly excluded)\n",
+		band := fmt.Sprintf("pct=%.2f", a.cfg.GEX.FlipBandPct)
+		if a.cfg.GEX.FlipBandPoints > 0 {
+			band = fmt.Sprintf("points=%.2f", a.cfg.GEX.FlipBandPoints)
+		}
+		fmt.Printf("gex_us=on provider=%s symbols=%s max_dte=%dd poll=%ds flip_band=%s confirm=%d persist=%s fallback=%s (US opens; news/poly excluded)\n",
 			a.cfg.GEX.Provider, strings.Join(a.cfg.GEX.Symbols, ","),
-			a.cfg.GEX.MaxDTEDays, a.cfg.GEX.PollSec, resolvePath(a.cfg.GEX.PersistDir), a.cfg.GEX.Fallback)
+			a.cfg.GEX.MaxDTEDays, a.cfg.GEX.PollSec, band, a.cfg.GEX.ConfirmRefreshes,
+			resolvePath(a.cfg.GEX.PersistDir), a.cfg.GEX.Fallback)
 	}
 	fmt.Printf("min_open_move_usdt paper_default=%.0f per_strategy=%s\n",
 		a.cfg.Paper.OpenMoveFloor(), a.minOpenMoveSummary())

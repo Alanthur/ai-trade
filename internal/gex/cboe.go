@@ -27,7 +27,7 @@ func NewCBOEClient() *CBOEClient {
 		HTTP: &http.Client{
 			Timeout: 45 * time.Second,
 		},
-		UserAgent: "Mozilla/5.0 (compatible; ai-trade-gex/0.36; +paper; read-only)",
+		UserAgent: "Mozilla/5.0 (compatible; ai-trade-gex/0.36.1; +paper; read-only)",
 	}
 }
 

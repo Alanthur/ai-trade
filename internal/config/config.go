@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.36.0-gex-us-regime"
+const Version = "0.36.1-gex-flip-hysteresis"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -597,6 +597,13 @@ type GEXConfig struct {
 	NegativeThreshold float64 `yaml:"negative_threshold"`
 	// ConfirmRefreshes hysteresis before committing US regime (default 2).
 	ConfirmRefreshes int `yaml:"confirm_refreshes"`
+	// FlipBandPct: half-band around gamma flip as % of spot (default 0.20).
+	// Spot inside [flip−band, flip+band] keeps the committed regime (anti-chatter).
+	FlipBandPct float64 `yaml:"flip_band_pct"`
+	// FlipBandPoints: absolute half-band in underlying points; when > 0 overrides pct.
+	FlipBandPoints float64 `yaml:"flip_band_points"`
+	// PersistRegime: restore last committed US regime across restarts (default true).
+	PersistRegime *bool `yaml:"persist_regime"`
 	// Fallback: price_structure (default) | unknown. Never news/poly for US.
 	Fallback string `yaml:"fallback"`
 	// Allow maps ranging|trend|trend_up|trend_down|unknown → strategy ids for US opens.
@@ -609,6 +616,14 @@ func (g GEXConfig) GEXEnabled() bool {
 		return true
 	}
 	return *g.Enabled
+}
+
+// PersistRegimeEnabled reports whether last US regime is restored (default true).
+func (g GEXConfig) PersistRegimeEnabled() bool {
+	if g.PersistRegime == nil {
+		return true
+	}
+	return *g.PersistRegime
 }
 
 // USEquityConfig is the Phase-1 US cash-session lead (signal only; still crypto paper).
@@ -1495,6 +1510,9 @@ func defaultGEX() GEXConfig {
 		PositiveThreshold:   0,
 		NegativeThreshold:   0,
 		ConfirmRefreshes:    2,
+		FlipBandPct:         0.20,
+		FlipBandPoints:      0,
+		PersistRegime:       &on,
 		Fallback:            "price_structure",
 		Allow: map[string][]string{
 			"trend_up":   append([]string(nil), trendPack...),
@@ -1962,6 +1980,15 @@ func mergeGEX(base, overlay GEXConfig) GEXConfig {
 	if overlay.ConfirmRefreshes != 0 {
 		out.ConfirmRefreshes = overlay.ConfirmRefreshes
 	}
+	if overlay.FlipBandPct != 0 {
+		out.FlipBandPct = overlay.FlipBandPct
+	}
+	if overlay.FlipBandPoints != 0 {
+		out.FlipBandPoints = overlay.FlipBandPoints
+	}
+	if overlay.PersistRegime != nil {
+		out.PersistRegime = overlay.PersistRegime
+	}
 	if overlay.Fallback != "" {
 		out.Fallback = overlay.Fallback
 	}
@@ -2411,6 +2438,12 @@ func applyGEXDefaults(g *GEXConfig) {
 	}
 	if g.ConfirmRefreshes <= 0 {
 		g.ConfirmRefreshes = def.ConfirmRefreshes
+	}
+	if g.FlipBandPct == 0 && g.FlipBandPoints == 0 {
+		g.FlipBandPct = def.FlipBandPct
+	}
+	if g.PersistRegime == nil {
+		g.PersistRegime = def.PersistRegime
 	}
 	if strings.TrimSpace(g.Fallback) == "" {
 		g.Fallback = def.Fallback

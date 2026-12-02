@@ -1,8 +1,8 @@
 # ai-trade Phase 1 — single daemon: live marks/ticks + multi-strategy paper HFT + 00:01 review
 # "HFT" here = short-horizon WS tick/aggTrade/1m paper trading, NOT co-located exchange HFT.
-# v0.36.0-gex-us-regime (2026-12-01): US-index vol-vs-trend from CBOE SPY/QQQ GEX
-#   (positive→ranging / negative→trend); crypto keeps price+news/poly regime.
-# Prior: 0.35.3-strategy-score (per-strategy close PnL scores).
+# v0.36.1-gex-flip-hysteresis (2026-12-02): gamma-flip band + confirm dwell so US GEX
+#   regime does not chatter near net GEX≈0; flip/band visible in data/gex/latest.json.
+# Prior: 0.36.0-gex-us-regime (positive→ranging / negative→trend).
 
 
 market:
@@ -295,9 +295,10 @@ regime:
     unknown: []
 
 # US-index dealer GEX regime (SPY/QQQ options ≈ S&P500 / Nasdaq-100). Free CBOE delayed
-# CDN — no API key. Positive net GEX → ranging/reversion; negative → trend/breakout.
+# CDN — no API key. Spot above gamma flip → ranging/reversion; below → trend/breakout.
+# Flip band (Schmitt-style, like regime score_enter/exit) + confirm_refreshes anti-chatter.
 # Crypto path unchanged (regime.poly_news_weight). Fail closed: price_structure on SPY marks,
-# never news/poly for US vol-vs-trend.
+# never news/poly for US vol-vs-trend. See data/gex/latest.json for Flip / DistToFlipPct.
 gex:
   enabled: true
   provider: cboe
@@ -308,6 +309,10 @@ gex:
   positive_threshold: 0
   negative_threshold: 0
   confirm_refreshes: 2
+  # Half-band around gamma flip: keep committed regime while spot is inside the band.
+  flip_band_pct: 0.20          # % of spot (~1.5 pts on SPY@750); flip_band_points overrides when >0
+  flip_band_points: 0
+  persist_regime: true         # restore last US regime across restarts (regime_state.json)
   fallback: price_structure
   allow:
     trend:
