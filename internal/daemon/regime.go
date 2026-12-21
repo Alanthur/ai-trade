@@ -50,15 +50,27 @@ func (a *App) initRegime() {
 	if n := a.cfg.Research.VolScale.HistoryLen; n > 0 {
 		a.regime.SetRVHistoryCap(n)
 	}
+	a.otherRegimes = make(map[exchange.Symbol]*strategy.RegimeEngine)
+	for _, s := range a.cfg.Symbols {
+		sym := exchange.Symbol(s)
+		if sym == primary || isUSIndexTradeSymbol(sym) {
+			continue
+		}
+		r := strategy.NewRegimeEngine(engineConfigFrom(a.cfg.Regime), sym)
+		if n := a.cfg.Research.VolScale.HistoryLen; n > 0 {
+			r.SetRVHistoryCap(n)
+		}
+		a.otherRegimes[sym] = r
+	}
 	// Warm from persisted/live 5m OHLC when charts path already loaded bars.
 	if a.bars != nil {
 		for _, s := range a.cfg.Symbols {
 			sym := exchange.Symbol(s)
 			for _, bar := range a.bars.RecentOHLC(sym, 0, false) {
 				if px := parseCloseFloat(bar.Close); px > 0 {
-					a.regime.Observe5mClose(sym, px)
+					a.regimeFor(sym).Observe5mClose(sym, px)
 					// Also seed mark history so first 60s refresh is not stuck on unknown.
-					a.regime.ObserveMark(sym, px)
+					a.regimeFor(sym).ObserveMark(sym, px)
 				}
 			}
 		}
@@ -73,20 +85,20 @@ func (a *App) initUSGEX() {
 		return
 	}
 	cfg := gex.USConfig{
-		Enabled:             true,
-		Provider:            gc.Provider,
-		Symbols:             append([]string(nil), gc.Symbols...),
-		MaxDTE:              gc.MaxDTEDays,
-		PollSec:             gc.PollSec,
-		PersistDir:          gc.PersistDir,
-		PositiveThreshold:   gc.PositiveThreshold,
-		NegativeThreshold:   gc.NegativeThreshold,
-		ConfirmRefreshes:    gc.ConfirmRefreshes,
-		FlipBandPct:         gc.FlipBandPct,
-		FlipBandPoints:      gc.FlipBandPoints,
-		PersistRegime:       gc.PersistRegimeEnabled(),
-		Fallback:            gc.Fallback,
-		Allow:               gc.Allow,
+		Enabled:           true,
+		Provider:          gc.Provider,
+		Symbols:           append([]string(nil), gc.Symbols...),
+		MaxDTE:            gc.MaxDTEDays,
+		PollSec:           gc.PollSec,
+		PersistDir:        gc.PersistDir,
+		PositiveThreshold: gc.PositiveThreshold,
+		NegativeThreshold: gc.NegativeThreshold,
+		ConfirmRefreshes:  gc.ConfirmRefreshes,
+		FlipBandPct:       gc.FlipBandPct,
+		FlipBandPoints:    gc.FlipBandPoints,
+		PersistRegime:     gc.PersistRegimeEnabled(),
+		Fallback:          gc.Fallback,
+		Allow:             gc.Allow,
 	}
 	a.usGEX = gex.NewUSGate(cfg)
 
@@ -152,6 +164,13 @@ func (a *App) refreshRegime(ctx context.Context, bootstrap bool) {
 	if a.regime == nil {
 		return
 	}
+	for sym, r := range a.otherRegimes {
+		s := r.Refresh(time.Now())
+		if s.Flipped && r.FlattenOnFlip() {
+			a.flattenMismatchedOnRegimeFlip(ctx, sym, s.Regime)
+		}
+		a.log.Info("symbol regime", "symbol", sym, "regime", s.Regime.String(), "flipped", s.Flipped)
+	}
 	snap := a.regime.Refresh(time.Now())
 	allowed := strategy.FormatAllowed(snap.Allowed)
 	confirm := fmt.Sprintf("%d/%d", snap.ConfirmCount, snap.ConfirmNeed)
@@ -180,7 +199,7 @@ func (a *App) refreshRegime(ctx context.Context, bootstrap bool) {
 			"active_strategies", allowed,
 		)
 		if a.regime.FlattenOnFlip() {
-			a.flattenMismatchedOnRegimeFlip(ctx, snap.Regime)
+			a.flattenMismatchedOnRegimeFlip(ctx, snap.Primary, snap.Regime)
 		}
 	} else if snap.RawRegime != snap.Regime {
 		a.log.Info("regime flicker ignored",
@@ -262,17 +281,31 @@ func (a *App) applySteeringBiasToRegime(d steering.Decision) {
 		return
 	}
 	// Crypto-only: never fold news/poly into US GEX / usPrice engines.
-	a.regime.SetBias(strategy.BiasInput{
+	if a.cfg.Signals.Steering.PolyObserveOnly {
+		d.PolyYesAvg = 0.5
+	}
+	bias := strategy.BiasInput{
 		Bias:       d.Bias,
 		Aligned:    d.Aligned,
 		Conflict:   d.Conflict,
 		NewsScore:  d.NewsScore,
 		PolyYesAvg: d.PolyYesAvg,
-	})
+	}
+	a.regime.SetBias(bias)
+	for _, r := range a.otherRegimes {
+		r.SetBias(bias)
+	}
+}
+
+func (a *App) regimeFor(sym exchange.Symbol) *strategy.RegimeEngine {
+	if r := a.otherRegimes[sym]; r != nil {
+		return r
+	}
+	return a.regime
 }
 
 // regimeAllowsOpen gates new opens. US-index symbols use GEX (or price fallback);
-// crypto keeps the central BTC+news/poly regime.
+// crypto uses the corresponding symbol engine.
 func (a *App) regimeAllowsOpen(strategyID string, reduceOnly bool, symbol exchange.Symbol) (bool, strategy.MarketRegime) {
 	if reduceOnly {
 		return true, strategy.MarketUnknown
@@ -290,18 +323,20 @@ func (a *App) regimeAllowsOpen(strategyID string, reduceOnly bool, symbol exchan
 	if a.regime == nil || !a.regime.Enabled() {
 		return true, strategy.MarketUnknown
 	}
-	return a.regime.AllowOpen(strategyID)
+	return a.regimeFor(symbol).AllowOpen(strategyID)
 }
 
-func (a *App) flattenMismatchedOnRegimeFlip(ctx context.Context, reg strategy.MarketRegime) {
+func (a *App) flattenMismatchedOnRegimeFlip(ctx context.Context, sym exchange.Symbol, reg strategy.MarketRegime) {
+	a.tradeMu.Lock()
+	defer a.tradeMu.Unlock()
 	for _, b := range a.books {
-		ok, _ := a.regime.AllowOpen(b.id)
+		ok, _ := a.regimeAllowsOpen(b.id, false, sym)
 		if ok {
 			continue
 		}
 		snap := b.engine.Account().Snapshot()
 		for _, pv := range snap.Positions {
-			if pv.Qty == "" || pv.Qty == "0" {
+			if exchange.Symbol(pv.Symbol) != sym || pv.Qty == "" || pv.Qty == "0" {
 				continue
 			}
 			closeSide := exchange.SideSell
@@ -321,6 +356,9 @@ func (a *App) flattenMismatchedOnRegimeFlip(ctx context.Context, reg strategy.Ma
 					"strategy", b.id, "symbol", pv.Symbol, "regime", reg.String(), "err", err)
 				continue
 			}
+			a.orderCount.Add(1)
+			a.logTrade(b.id, ack, "regime flatten")
+			a.notifyLossIfAny(b, sym, ack)
 			a.log.Info("regime flatten mismatched position",
 				"strategy", b.id, "symbol", pv.Symbol, "regime", reg.String(),
 				"order_id", ack.OrderID)

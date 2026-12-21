@@ -35,7 +35,11 @@ func main() {
 	console.EnableANSI() // Windows VT; plain text when not a TTY
 
 	cfgPath := resolvePath(*configPath)
-	cfg := config.LoadOrDefault(cfgPath)
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "config:", err)
+		os.Exit(1)
+	}
 
 	// Single-instance guard: refuse a second -config daemon (pidfile under data/).
 	// start-aitrade.ps1 stops old processes first; this catches script-bypass direct starts.

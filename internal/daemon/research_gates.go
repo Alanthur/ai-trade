@@ -30,7 +30,7 @@ func (a *App) researchOpenGate(b *book, sig strategy.Signal) (skip bool, reason 
 		return true, why
 	}
 
-	rvPct, rvOK := a.rvPercentile()
+	rvPct, rvOK := a.rvPercentile(sig.Symbol)
 
 	// #5 RV quantile routing (+ mid skip).
 	if skip, why := a.rvRouteBlocks(b.id, rvPct, rvOK); skip {
@@ -67,17 +67,18 @@ func (a *App) flipCooldownBlocks(now time.Time, symbol exchange.Symbol) (bool, s
 		}
 		return false, ""
 	}
-	if a.regime == nil || !a.regime.Enabled() {
+	r := a.regimeFor(symbol)
+	if r == nil || !r.Enabled() {
 		return false, ""
 	}
-	if flipAt := a.regime.LastFlipAt(); !flipAt.IsZero() && fc.AfterFlipMin > 0 {
+	if flipAt := r.LastFlipAt(); !flipAt.IsZero() && fc.AfterFlipMin > 0 {
 		until := flipAt.Add(time.Duration(fc.AfterFlipMin) * time.Minute)
 		if now.Before(until) {
 			return true, fmt.Sprintf("flip_cooldown until=%s after_flip_min=%d",
 				until.Format(time.RFC3339), fc.AfterFlipMin)
 		}
 	}
-	if flickAt := a.regime.LastFlickerAt(); !flickAt.IsZero() && fc.AfterFlickerMin > 0 {
+	if flickAt := r.LastFlickerAt(); !flickAt.IsZero() && fc.AfterFlickerMin > 0 {
 		until := flickAt.Add(time.Duration(fc.AfterFlickerMin) * time.Minute)
 		if now.Before(until) {
 			return true, fmt.Sprintf("flicker_cooldown until=%s after_flicker_min=%d",
@@ -87,9 +88,12 @@ func (a *App) flipCooldownBlocks(now time.Time, symbol exchange.Symbol) (bool, s
 	return false, ""
 }
 
-func (a *App) rvPercentile() (float64, bool) {
+func (a *App) rvPercentile(symbols ...exchange.Symbol) (float64, bool) {
 	if a == nil || a.regime == nil {
 		return 0, false
+	}
+	if len(symbols) != 0 {
+		return a.regimeFor(symbols[0]).RVPercentile()
 	}
 	return a.regime.RVPercentile()
 }
@@ -146,7 +150,7 @@ func (a *App) metaLabelBlocks(b *book, sig strategy.Signal, rvPct float64, rvOK 
 	}
 	if ml.RequireAlign() {
 		ok, reg := a.regimeAllowsOpen(b.id, false, sig.Symbol)
-		if !ok {
+		if !ok || !a.directionAligned(b, sig.Side, reg) {
 			return true, fmt.Sprintf("meta_label_regime_misalign strategy=%s regime=%s symbol=%s", b.id, reg.String(), sig.Symbol)
 		}
 	}
@@ -179,12 +183,12 @@ func (a *App) roundTripCostBPS() float64 {
 
 // volScaleNotionalMult returns a size multiplier for #1 vol-scaled notional on trend legs.
 // 1.0 = unchanged; <1 shrinks max_notional. ok=false → leave notional alone.
-func (a *App) volScaleNotionalMult(strategyID string) (mult float64, ok bool) {
+func (a *App) volScaleNotionalMult(strategyID string, symbols ...exchange.Symbol) (mult float64, ok bool) {
 	vs := a.cfg.Research.VolScale
 	if !vs.VolScaleEnabled() || !vs.AppliesTo(strategyID) {
 		return 1, false
 	}
-	rvPct, rvOK := a.rvPercentile()
+	rvPct, rvOK := a.rvPercentile(symbols...)
 	if !rvOK {
 		return 1, false
 	}
@@ -226,14 +230,14 @@ func (m flipCutScoreModifier) Modify(ctx ScoreContext, in ScoreResult) ScoreResu
 		now = m.app.opts.Clock.Now()
 	}
 	active := false
-	if m.app.regime != nil {
-		if flipAt := m.app.regime.LastFlipAt(); !flipAt.IsZero() && fc.AfterFlipMin > 0 {
+	if r := m.app.regimeFor(ctx.Symbol); r != nil {
+		if flipAt := r.LastFlipAt(); !flipAt.IsZero() && fc.AfterFlipMin > 0 {
 			if now.Before(flipAt.Add(time.Duration(fc.AfterFlipMin) * time.Minute)) {
 				active = true
 			}
 		}
 		if !active {
-			if flickAt := m.app.regime.LastFlickerAt(); !flickAt.IsZero() && fc.AfterFlickerMin > 0 {
+			if flickAt := r.LastFlickerAt(); !flickAt.IsZero() && fc.AfterFlickerMin > 0 {
 				if now.Before(flickAt.Add(time.Duration(fc.AfterFlickerMin) * time.Minute)) {
 					active = true
 				}

@@ -17,8 +17,8 @@ import (
 
 // Reason codes for direction-gate decisions (stable for log mining / score tuning).
 const (
-	ReasonAllowSameDir      = "allow_same_dir"
-	ReasonRejectScoreTooLow = "reject_score_too_low"
+	ReasonAllowSameDir       = "allow_same_dir"
+	ReasonRejectScoreTooLow  = "reject_score_too_low"
 	ReasonDisplaceForceClose = "displace_force_close"
 )
 
@@ -149,7 +149,7 @@ func (a *App) buildScoreContext(b *book, sig strategy.Signal, qty, mark float64)
 	reg := strategy.MarketUnknown
 	allow := true
 	ok, r := a.regimeAllowsOpen(b.id, false, sig.Symbol)
-	allow = ok
+	allow = ok && a.directionAligned(b, sig.Side, r)
 	reg = r
 	minEdge := a.minEdgeBPS
 	if minEdge <= 0 {
@@ -221,6 +221,7 @@ func (a *App) scoreHeldLeg(b *book, sym exchange.Symbol, side paper.PositionSide
 	if !allow && reg != strategy.MarketUnknown {
 		allow = regimeClassAligned(b.id, reg)
 	}
+	allow = allow && a.directionAligned(b, sideEx, reg)
 	minEdge := a.minEdgeBPS
 	if minEdge <= 0 {
 		minEdge = a.cfg.Paper.EdgeBPS()
@@ -367,24 +368,24 @@ func (a *App) evaluateDirectionGate(b *book, sig strategy.Signal) directionGateD
 
 // gateDecisionPayload is the machine-parseable FULL log object for one gate decision.
 type gateDecisionPayload struct {
-	TS            string             `json:"ts"`
-	Outcome       string             `json:"outcome"`
-	ReasonCode    string             `json:"reason_code"`
-	Strategy      string             `json:"strategy"`
-	Symbol        string             `json:"symbol"`
-	Side          string             `json:"side"`
-	Dir           int                `json:"dir"`
-	EventKey      string             `json:"event_key"`
-	Horizon       string             `json:"horizon"`
-	EventScore    float64            `json:"event_score"`
-	Factors       map[string]float64 `json:"factors"`
-	Modifiers     map[string]float64 `json:"modifiers,omitempty"`
-	Formula       string             `json:"formula"`
-	HeldAggregate string             `json:"held_aggregate"`
-	HeldScore     float64            `json:"held_score"`
-	Opposing      []gateLegPayload   `json:"opposing"`
+	TS            string              `json:"ts"`
+	Outcome       string              `json:"outcome"`
+	ReasonCode    string              `json:"reason_code"`
+	Strategy      string              `json:"strategy"`
+	Symbol        string              `json:"symbol"`
+	Side          string              `json:"side"`
+	Dir           int                 `json:"dir"`
+	EventKey      string              `json:"event_key"`
+	Horizon       string              `json:"horizon"`
+	EventScore    float64             `json:"event_score"`
+	Factors       map[string]float64  `json:"factors"`
+	Modifiers     map[string]float64  `json:"modifiers,omitempty"`
+	Formula       string              `json:"formula"`
+	HeldAggregate string              `json:"held_aggregate"`
+	HeldScore     float64             `json:"held_score"`
+	Opposing      []gateLegPayload    `json:"opposing"`
 	Closed        []gateClosedPayload `json:"closed,omitempty"`
-	RejectReason  string             `json:"reject_reason,omitempty"`
+	RejectReason  string              `json:"reject_reason,omitempty"`
 }
 
 type gateLegPayload struct {

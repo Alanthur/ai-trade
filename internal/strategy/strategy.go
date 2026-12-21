@@ -10,11 +10,15 @@ import (
 
 // Signal is a replaceable strategy output.
 type Signal struct {
-	Symbol     exchange.Symbol
-	Side       exchange.Side
-	Qty        string
-	Leverage   int
-	ReduceOnly bool
+	// RiskScale is the final soft risk discount, independent of strategy sizing priors.
+	// Zero means no discount.
+	RiskScale     float64
+	NotionalScale float64
+	Symbol        exchange.Symbol
+	Side          exchange.Side
+	Qty           string
+	Leverage      int
+	ReduceOnly    bool
 	// ForceClose bypasses paper min_close_abs for mandatory time stops (e.g. Sunday evening).
 	// Still subject to min_hold unless the position is already aged past it.
 	ForceClose bool

@@ -16,21 +16,22 @@ import (
 
 // Refresher polls providers on independent intervals without blocking market WS.
 type Refresher struct {
-	News       news.Provider
-	Poly       polymarket.Fetcher
-	Policy     steering.Policy
-	Store      *store.Store
-	Log        *slog.Logger
+	News   news.Provider
+	Poly   polymarket.Fetcher
+	Policy steering.Policy
+	Store  *store.Store
+	Log    *slog.Logger
 
 	NewsEvery  time.Duration
 	PolyEvery  time.Duration
 	SteerEvery time.Duration
 
-	mu       sync.RWMutex
-	news     []news.Item
-	markets  []polymarket.Market
-	decision steering.Decision
-	hasDec   bool
+	mu             sync.RWMutex
+	newsAt, polyAt time.Time
+	news           []news.Item
+	markets        []polymarket.Market
+	decision       steering.Decision
+	hasDec         bool
 
 	OnDecision func(steering.Decision)
 }
@@ -123,6 +124,7 @@ func (r *Refresher) refreshNews(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	r.news = items
+	r.newsAt = time.Now()
 	r.mu.Unlock()
 	if r.Store != nil {
 		_ = r.Store.AppendNews(items)
@@ -143,6 +145,7 @@ func (r *Refresher) refreshPoly(ctx context.Context) error {
 	}
 	r.mu.Lock()
 	r.markets = markets
+	r.polyAt = time.Now()
 	r.mu.Unlock()
 	if r.Store != nil {
 		_ = r.Store.AppendMarkets(markets)
@@ -155,6 +158,13 @@ func (r *Refresher) refreshSteer() {
 	r.mu.RLock()
 	items := append([]news.Item(nil), r.news...)
 	markets := append([]polymarket.Market(nil), r.markets...)
+	// Repeated provider failures must not keep a stale bias active.
+	if r.NewsEvery > 0 && time.Since(r.newsAt) > 3*r.NewsEvery {
+		items = nil
+	}
+	if r.PolyEvery > 0 && time.Since(r.polyAt) > 3*r.PolyEvery {
+		markets = nil
+	}
 	r.mu.RUnlock()
 
 	dec := r.Policy.Evaluate(items, markets)
@@ -182,5 +192,6 @@ func (r *Refresher) refreshSteer() {
 		"aligned", dec.Aligned,
 		"news", dec.NewsTag,
 		"poly", dec.PolyTag,
+		"observed_poly", dec.PolyObservedTag,
 		"reasons", dec.Reasons)
 }

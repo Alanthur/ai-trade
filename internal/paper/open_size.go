@@ -25,6 +25,20 @@ type OpenSizePlan struct {
 	Reason     string
 }
 
+// ApplyDiscount cannot re-expand an order to meet the economic floor.
+func (p *OpenSizePlan) ApplyDiscount(factor decimal.Decimal) {
+	if !factor.IsPositive() || factor.GreaterThan(decimal.NewFromInt(1)) {
+		p.Skip, p.Reason = true, "invalid risk discount"
+		return
+	}
+	p.QtyCapped = p.QtyCapped.Mul(factor)
+	p.MoveAtQty = p.MoveAtQty.Mul(factor)
+	p.MarginUsed = p.MarginUsed.Mul(factor)
+	if p.MoveAtQty.LessThan(p.Threshold) {
+		p.Skip, p.Reason = true, "risk-adjusted quantity below minimum move"
+	}
+}
+
 // PlanOpenForMinMove sizes an open so move_usdt = frac*mark*qty >= minMoveUSDT,
 // capped by available margin at leverage (fee + slippage buffer via MaxAffordableQty)
 // and optional maxNotionalUSDT (mark*qty cap; 0 disables).

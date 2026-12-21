@@ -50,7 +50,7 @@ symbol_sets:
 exchange:
   venues: [binance, gate]
   name: binance              # legacy single-select fallback when venues omitted
-  mode: auto                 # default for venues that omit their own mode
+  mode: paper                # explicit paper execution across both venues
   live_trading_enabled: false
   binance:
     enabled: true
@@ -188,9 +188,9 @@ paper:
   slippage_bps: 4          # 4 bps one-way
   # Economic gates (USDT / bps / seconds). Set to 0 to disable. `-smoke` forces floors to 0 temporarily.
   min_close_abs_pnl_usdt: 10
-  # Kill flash closes + fee churn: hold at least 2m before any close (TP/stop/signal).
+  # Hold normal exits for 2m. Protective stops may bypass this under risk.stop_bypass_min_hold.
   min_hold_sec: 120
-  # Primary exits in bps of notional (scale-invariant). RT fee+slip ~16 bps → stop ≥ that.
+  # Exit thresholds use projected net PnL in bps of entry notional, including both legs.
   # Asymmetric: wider TP than stop so winners can pay for fewer losers after costs.
   stop_loss_bps: 40
   take_profit_bps: 80
@@ -207,7 +207,7 @@ paper:
   # Cap mark*qty so 100x size-up cannot fill full margin (~50k notional → ~40U RT fees).
   # 6000 notional → RT fee ≈ 4.8U; skip if move floor unmet inside this cap.
   max_notional_usdt: 6000
-  # Per-strategy calendar-day realized floor: pause new opens until next local day / auto-reset.
+  # Calendar-day balance loss floor including open fees, retained across resets and restarts.
   max_daily_loss_usdt: 80
   # Pause counter-funding opens when |lastFundingRate| >= 5 bps (public REST, no key).
   pause_funding_abs: 0.0005
@@ -224,6 +224,10 @@ risk:
   # Hard freeze when auto_reset_on_block=false (opens stay blocked until manual reset).
   max_drawdown_pct: 20
   warn_drawdown_pct: 12
+  max_book_drawdown_pct: 20      # freeze new opens for this book until recovery or reset
+  max_symbol_notional_usdt: 3000 # same-direction exposure across strategy books
+  max_mark_age_sec: 30           # refuse new exposure on stale marks
+  stop_bypass_min_hold: true     # only protective stops may exit early
 
 timezone:
   day_cut: local
@@ -401,14 +405,14 @@ research:
   # #6 Rule-based meta-label (fee-aware edge / regime align / RV bounds). No XGB.
   meta_label:
     enabled: true
-    min_edge_over_cost_bps: 4
+    min_edge_over_cost_bps: 8  # paper experiment, 16 bps round trip + 8 bps minimum cushion
     require_regime_align: true
     max_rv_percentile: 0.95
     min_rv_percentile: 0
 
 # Multi-strategy concurrent paper books.
 # 11/11: ALL strategies enabled (incl. range_breakout + full quant pack).
-# invert_signals: flip open side + mirror TP/SL (原止损↔我们止盈). Static list from 11/10 autopsy
+# invert_signals flips the side. mirror_exits defaults to true for inverted books.
 # (tick_momentum / macd_cross / mean_reversion). Winners (rsi / us) stay normal.
 # min_open_move_usdt: per-strategy override (nil → paper.min_open_move_usdt).
 #   11/10 sample-gather: trend/breakout 7→5; reversion 12→8; us 3→2.
@@ -434,6 +438,7 @@ strategies:
     min_open_move_usdt: 5
     # 11/10 loss leader (multi-SL → day pause) → contrarian invert.
     invert_signals: true
+    mirror_exits: false      # tick follows the standard loss/profit limits
     # 11/27 P0: hard-skip against-steer opens (was soft ×0.40 against-soft).
     reject_against_bias: true
     # 11/04: further cut after −18.72 day + 23:43 BTC+ETH dual short (no win-rate claim).
@@ -466,6 +471,8 @@ strategies:
   # 11/19: keep 3000/40 as control leg; donchian cut to 1500/25 (decorrelate P0).
   - name: range_breakout
     enabled: true
+    observe_only_symbols: [BTCUSDT]
+    confirm_breakout: true   # next 1m close must hold beyond the original level
     symbol_set: all
     venues: [binance, gate]
     qty: "0.001"
@@ -704,6 +711,7 @@ signals:
   steering:
     enabled: true
     poll_interval_sec: 60
+    poly_observe_only: true  # collect odds without using heterogeneous YES prices as direction
     min_news_abs_score: 0.15
     poly_yes_bullish: 0.58
     poly_yes_bearish: 0.42

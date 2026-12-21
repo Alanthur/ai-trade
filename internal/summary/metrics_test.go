@@ -213,3 +213,17 @@ func TestComputePoolCarriesIdleBooksWithoutDaySnapshot(t *testing.T) {
 		t.Fatalf("start_equity=%s want 2453.25771432", m.StartEquity)
 	}
 }
+
+func TestNetClosedPnLIncludesPriorDayFeeAndPartialReductions(t *testing.T) {
+	day := time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)
+	fills := []paper.Fill{
+		{Time: day.Add(-time.Minute), Action: "open", Qty: "3", Fee: "0.6", Symbol: "BTCUSDT", StrategyID: "a"},
+		{Time: day, Action: "reduce", Qty: "1", Realized: "0.1", Symbol: "BTCUSDT", StrategyID: "a"},
+		{Time: day.Add(time.Minute), Action: "close", Qty: "2", Realized: "1", Symbol: "BTCUSDT", StrategyID: "a"},
+		{Time: day.Add(time.Hour), Action: "open", Qty: "1", Fee: "0.3", Symbol: "BTCUSDT", StrategyID: "b"},
+	}
+	m := Compute(Input{Fills: fills, Date: day, Loc: time.UTC})
+	if m.NetClosedPnL != "0.50000000" || m.TradingBalanceDelta != "0.80000000" || m.RealizedPnL != "1.10000000" || m.WinCount != 1 || m.LossCount != 1 || m.ByStrategy[0].NetClosedPnL != m.NetClosedPnL {
+		t.Fatalf("%+v", m)
+	}
+}

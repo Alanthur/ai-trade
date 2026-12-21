@@ -1,6 +1,6 @@
 # Start aitrade daemon with in-process daily log rotation (data/aitrade-YYYY-MM-DD.log).
 # Do NOT shell-redirect to data/aitrade.log — the process tees stdout/stderr into daily files
-# and retains only the last 3 calendar days.
+# and retains the last 21 calendar days.
 # Dual-instance: stop every aitrade first; refuse start if a -config daemon is still alive;
 # binary also holds data/aitrade.daemon.lock (pidfile) and refuses a second direct start.
 $ErrorActionPreference = "Stop"

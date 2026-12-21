@@ -71,6 +71,7 @@ func NewFromConfig(cfg config.StrategyConfig) (Strategy, error) {
 			Qty:               cfg.Qty,
 			Leverage:          cfg.Leverage,
 			RangeBars:         cfg.RangeBars,
+			ConfirmBreakout:   cfg.ConfirmBreakout,
 			BreakoutBPS:       cfg.BreakoutBPS,
 			CooldownSec:       cfg.CooldownSec,
 			LossCooldownSec:   cfg.LossCooldownSec,

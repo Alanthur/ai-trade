@@ -58,21 +58,21 @@ type AutoResetResult struct {
 
 // AutoResetReport is the durable segment summary wiped by an auto-reset.
 type AutoResetReport struct {
-	Kind        string               `json:"kind"`
-	GeneratedAt time.Time            `json:"generated_at"`
-	Stamp       string               `json:"stamp"`
-	Reason      string               `json:"reason"`
-	PoolDDPct   string               `json:"pool_drawdown_pct"`
-	PoolEquity  string               `json:"pool_equity"`
-	PoolPeak    string               `json:"pool_peak"`
-	MaxDDPct    string               `json:"max_drawdown_pct"`
-	SourceDir   string               `json:"source_dir"`
-	Metrics     summary.DailyMetrics `json:"metrics"`
-	BookEquities []BookEquityLine    `json:"book_equities,omitempty"`
-	Fills       []paper.Fill         `json:"fills"`
-	Version     string               `json:"version,omitempty"`
-	Evidence    Evidence             `json:"evidence"`
-	Note        string               `json:"note"`
+	Kind         string               `json:"kind"`
+	GeneratedAt  time.Time            `json:"generated_at"`
+	Stamp        string               `json:"stamp"`
+	Reason       string               `json:"reason"`
+	PoolDDPct    string               `json:"pool_drawdown_pct"`
+	PoolEquity   string               `json:"pool_equity"`
+	PoolPeak     string               `json:"pool_peak"`
+	MaxDDPct     string               `json:"max_drawdown_pct"`
+	SourceDir    string               `json:"source_dir"`
+	Metrics      summary.DailyMetrics `json:"metrics"`
+	BookEquities []BookEquityLine     `json:"book_equities,omitempty"`
+	Fills        []paper.Fill         `json:"fills"`
+	Version      string               `json:"version,omitempty"`
+	Evidence     Evidence             `json:"evidence"`
+	Note         string               `json:"note"`
 }
 
 // GenerateAutoReset loads current paper books, computes segment metrics over ALL fills
@@ -222,7 +222,9 @@ func writeAutoResetMarkdown(path string, rep AutoResetReport) error {
 	fmt.Fprintf(&b, "| 已平/减仓笔数 | %d |\n", m.ClosedTradeCount)
 	fmt.Fprintf(&b, "| 胜 / 负 / 平 | %d / %d / %d |\n", m.WinCount, m.LossCount, m.BreakevenCount)
 	fmt.Fprintf(&b, "| 胜率 | %s |\n", m.WinRate)
-	fmt.Fprintf(&b, "| 已实现 PnL (USDT) | %s |\n", m.RealizedPnL)
+	fmt.Fprintf(&b, "| 平仓净盈亏 (USDT) | %s |\n", m.NetClosedPnL)
+	fmt.Fprintf(&b, "| 交易余额变化 (USDT) | %s |\n", m.TradingBalanceDelta)
+	fmt.Fprintf(&b, "| 平仓记录合计（未扣开仓费） | %s |\n", m.RealizedPnL)
 	fmt.Fprintf(&b, "| 手续费合计 | %s |\n", m.TotalFees)
 	fmt.Fprintf(&b, "| 滑点成本合计 | %s |\n", m.TotalSlippage)
 	fmt.Fprintf(&b, "| 段内最大回撤 %% | %s |\n", m.MaxDrawdownPct)
@@ -244,11 +246,11 @@ func writeAutoResetMarkdown(path string, rep AutoResetReport) error {
 
 	if len(m.ByStrategy) > 0 {
 		b.WriteString("## 按策略（本段成交）\n\n")
-		b.WriteString("| 策略 | 成交 | 平/减 | 胜/负 | 胜率 | 已实现 PnL | 手续费 |\n")
+		b.WriteString("| 策略 | 成交 | 平/减 | 胜/负 | 胜率 | 平仓净盈亏 | 手续费 |\n")
 		b.WriteString("|------|------|-------|-------|------|------------|--------|\n")
 		for _, s := range m.ByStrategy {
 			fmt.Fprintf(&b, "| %s | %d | %d | %d/%d | %s | %s | %s |\n",
-				s.StrategyID, s.FillCount, s.ClosedTrades, s.Wins, s.Losses, s.WinRate, s.RealizedPnL, s.Fees)
+				s.StrategyID, s.FillCount, s.ClosedTrades, s.Wins, s.Losses, s.WinRate, s.NetClosedPnL, s.Fees)
 		}
 		b.WriteString("\n")
 	}

@@ -12,14 +12,21 @@ import (
 
 // RangeBreakoutConfig parameterizes recent high-low breakout on closed 1m bars.
 type RangeBreakoutConfig struct {
+	ConfirmBreakout   bool
 	Qty               string
 	Leverage          int
 	RangeBars         int     // lookback closed bars for high/low (excluding current)
 	BreakoutBPS       float64 // require close beyond range by this many bps
-	CooldownSec        int
-	LossCooldownSec    int
+	CooldownSec       int
+	LossCooldownSec   int
 	Regime            RegimeConfig
 	DisableRegimeGate bool
+}
+
+type breakoutCandidate struct {
+	dir       int
+	high, low float64
+	at        time.Time
 }
 
 // RangeBreakout goes with closes that break the recent N-bar high/low.
@@ -33,6 +40,7 @@ type RangeBreakout struct {
 	lows      map[exchange.Symbol][]float64
 	closes    map[exchange.Symbol][]float64
 	last      map[exchange.Symbol]int
+	pending   map[exchange.Symbol]breakoutCandidate
 	lastFire  map[exchange.Symbol]time.Time
 	coolUntil map[exchange.Symbol]time.Time
 }
@@ -68,6 +76,7 @@ func NewRangeBreakout(cfg RangeBreakoutConfig) *RangeBreakout {
 		lows:      make(map[exchange.Symbol][]float64),
 		closes:    make(map[exchange.Symbol][]float64),
 		last:      make(map[exchange.Symbol]int),
+		pending:   make(map[exchange.Symbol]breakoutCandidate),
 		lastFire:  make(map[exchange.Symbol]time.Time),
 		coolUntil: make(map[exchange.Symbol]time.Time),
 	}
@@ -166,6 +175,21 @@ func (s *RangeBreakout) OnKline(_ context.Context, k exchange.Kline) ([]Signal, 
 			} else if c <= dnThresh {
 				dir = -1
 			}
+			if s.cfg.ConfirmBreakout {
+				prev, ok := s.pending[k.Symbol]
+				delete(s.pending, k.Symbol)
+				// Confirm against the original range on the next closed bar only.
+				if ok && now.Sub(prev.at) == time.Minute &&
+					((prev.dir > 0 && c >= prev.high*(1+s.cfg.BreakoutBPS/10000)) ||
+						(prev.dir < 0 && c <= prev.low*(1-s.cfg.BreakoutBPS/10000))) {
+					dir, rh, rl = prev.dir, prev.high, prev.low
+				} else {
+					if dir != 0 {
+						s.pending[k.Symbol] = breakoutCandidate{dir, rh, rl, now}
+					}
+					dir = 0
+				}
+			}
 			if dir != 0 && s.last[k.Symbol] != dir {
 				s.last[k.Symbol] = dir
 				s.lastFire[k.Symbol] = now
@@ -223,6 +247,7 @@ func (s *RangeBreakout) SeedBars(symbol exchange.Symbol, highs, lows, closes []f
 	s.lows[symbol] = append([]float64(nil), lows...)
 	s.closes[symbol] = append([]float64(nil), closes...)
 	s.last[symbol] = 0
+	delete(s.pending, symbol)
 	delete(s.lastFire, symbol)
 	delete(s.coolUntil, symbol)
 }

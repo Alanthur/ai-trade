@@ -234,7 +234,7 @@ func (a *App) initCharts() {
 		}
 		if px := parseCloseFloat(b.Close); px > 0 {
 			if a.regime != nil {
-				a.regime.Observe5mClose(b.Symbol, px)
+				a.regimeFor(b.Symbol).Observe5mClose(b.Symbol, px)
 			}
 			if a.usPrice != nil && isUSIndexTradeSymbol(b.Symbol) {
 				a.usPrice.Observe5mClose(b.Symbol, px)

@@ -320,6 +320,10 @@ func (a *Account) OtherOpenSymbol(exclude exchange.Symbol) (exchange.Symbol, boo
 func (a *Account) Snapshot() Snapshot {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
+	return a.snapshotLocked()
+}
+
+func (a *Account) snapshotLocked() Snapshot {
 	eq := a.equityLocked()
 	unreal := a.unrealizedLocked()
 	used := a.usedMarginLocked()

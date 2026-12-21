@@ -179,3 +179,45 @@ func TestPnLBPS(t *testing.T) {
 		t.Fatal("zero notional → 0 bps")
 	}
 }
+
+func TestOnlyProtectiveStopMayBypassHold(t *testing.T) {
+	e := NewEngine(EngineConfig{MinHold: time.Hour, StopBypassMinHold: true, StopLossBPS: decimal.NewFromInt(40), TakeProfitBPS: decimal.NewFromInt(80), MinCloseAbsPnLUSDT: decimal.NewFromInt(10)})
+	req := exchange.OrderRequest{Symbol: "BTCUSDT", Side: exchange.SideBuy, Qty: "1"}
+	e.UpdateMark(req.Symbol, decimal.NewFromInt(100))
+	if _, err := e.Place(req); err != nil {
+		t.Fatal(err)
+	}
+	req.Side = exchange.SideSell
+	req.ReduceOnly = true
+	for _, px := range []string{"100", "102"} {
+		e.UpdateMark(req.Symbol, decimal.RequireFromString(px))
+		var wait *SkipMinHoldError
+		if _, err := e.Place(req); !errors.As(err, &wait) {
+			t.Fatalf("premature close at %s: %v", px, err)
+		}
+	}
+	e.UpdateMark(req.Symbol, decimal.RequireFromString("99.74"))
+	p, _ := e.Account().Position(req.Symbol)
+	net := e.Fees().ProjectedNet(p, p.Qty)
+	ack, err := e.Place(req)
+	if err != nil || ack.Message != "close" {
+		t.Fatalf("protective close: %v", err)
+	}
+	if !net.Equal(e.Account().Equity().Sub(decimal.NewFromInt(500))) {
+		t.Fatal("net exit and filled cost disagree")
+	}
+}
+
+func TestDiscountCannotBeResizedBackUp(t *testing.T) {
+	d := decimal.NewFromInt
+	p := PlanOpenForMinMove(decimal.NewFromFloat(.001), d(100), d(500), d(5), decimal.NewFromFloat(.005), DefaultFees(), 10, 10, d(2000))
+	p.ApplyDiscount(decimal.NewFromFloat(.4))
+	if !p.Skip || p.QtyCapped.String() != "4" || p.MoveAtQty.String() != "2" {
+		t.Fatalf("below floor: %+v", p)
+	}
+	p = PlanOpenForMinMove(d(30), d(100), d(500), d(5), decimal.NewFromFloat(.005), DefaultFees(), 10, 10, d(3000))
+	p.ApplyDiscount(decimal.NewFromFloat(.4))
+	if p.Skip || p.QtyCapped.String() != "12" {
+		t.Fatalf("discount missing: %+v", p)
+	}
+}

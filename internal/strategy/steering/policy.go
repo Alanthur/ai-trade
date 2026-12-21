@@ -35,6 +35,7 @@ const (
 
 // Config tunes how strongly signals reshape strategy weights.
 type Config struct {
+	PolyObserveOnly bool
 	MinNewsAbsScore float64 // |news| below this → treat news as neutral
 	PolyYesBullish  float64 // avg YES above → poly bullish lean
 	PolyYesBearish  float64 // avg YES below → poly bearish lean
@@ -64,41 +65,42 @@ func DefaultConfig() Config {
 			// 2026-10-26: MR 32 fills / 6.43 fees / -0.52 PnL → cut hard
 			"mean_reversion": 0.45,
 			// sparse losers; keep modest until more sample
-			"tick_momentum":     0.95,
-			"range_breakout":    1.05,
-			"ma_crossover":      1.15,
-			"poly_news":         0.85,
-			"rsi_reversion":     0.7,  // MR-family; start conservative
-			"bollinger_bounce":  0.75,
-			"ema_cross":         1.1,
-			"macd_cross":        1.05,
-			"donchian_breakout": 1.05,
-			"supertrend":        1.0,
-			"us_session_track":     1.05, // US RTH lead; self-gated outside session
-			"short_term_reversal":  1.0,  // US-open fade; time-gated, own book
-			"overnight_fade":       1.0,  // prior-day large-move fade; own book
-			"macro_event_scalp":    1.0,  // US macro window scalp; self-gated, own book
-			"manual":               1.0,
+			"tick_momentum":       0.95,
+			"range_breakout":      1.05,
+			"ma_crossover":        1.15,
+			"poly_news":           0.85,
+			"rsi_reversion":       0.7, // MR-family; start conservative
+			"bollinger_bounce":    0.75,
+			"ema_cross":           1.1,
+			"macd_cross":          1.05,
+			"donchian_breakout":   1.05,
+			"supertrend":          1.0,
+			"us_session_track":    1.05, // US RTH lead; self-gated outside session
+			"short_term_reversal": 1.0,  // US-open fade; time-gated, own book
+			"overnight_fade":      1.0,  // prior-day large-move fade; own book
+			"macro_event_scalp":   1.0,  // US macro window scalp; self-gated, own book
+			"manual":              1.0,
 		},
 	}
 }
 
 // Decision is applied by the daemon to enable/weight strategies and size paper orders.
 type Decision struct {
-	At             time.Time          `json:"at"`
-	Bias           Bias               `json:"bias"`
-	SizeMultiplier float64            `json:"size_multiplier"`
-	NewsScore      float64            `json:"news_score"`
-	NewsTag        news.Sentiment     `json:"news_tag"`
-	PolyYesAvg     float64            `json:"poly_yes_avg"`
-	PolyTag        news.Sentiment     `json:"poly_tag"`
-	Aligned        bool               `json:"aligned"`
-	Conflict       bool               `json:"conflict"`
-	Enabled        map[string]bool    `json:"enabled"`
-	Weights        map[string]float64 `json:"weights"`
-	Reasons        []string           `json:"reasons"`
-	TopNews        []string           `json:"top_news,omitempty"`
-	TopMarkets     []string           `json:"top_markets,omitempty"`
+	At              time.Time          `json:"at"`
+	Bias            Bias               `json:"bias"`
+	SizeMultiplier  float64            `json:"size_multiplier"`
+	NewsScore       float64            `json:"news_score"`
+	NewsTag         news.Sentiment     `json:"news_tag"`
+	PolyYesAvg      float64            `json:"poly_yes_avg"`
+	PolyObservedTag news.Sentiment     `json:"poly_observed_tag,omitempty"`
+	PolyTag         news.Sentiment     `json:"poly_tag"`
+	Aligned         bool               `json:"aligned"`
+	Conflict        bool               `json:"conflict"`
+	Enabled         map[string]bool    `json:"enabled"`
+	Weights         map[string]float64 `json:"weights"`
+	Reasons         []string           `json:"reasons"`
+	TopNews         []string           `json:"top_news,omitempty"`
+	TopMarkets      []string           `json:"top_markets,omitempty"`
 }
 
 // Policy computes Decisions from the latest signal batches.
@@ -124,6 +126,11 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 	}
 
 	polyAvg, polyTag, polyN := polyImplied(markets, cfg)
+	observed := polyTag
+	if cfg.PolyObserveOnly {
+		// Keep the diagnostic average but exclude it from bias, alignment and sizing.
+		polyTag = news.Neutral
+	}
 	aligned := false
 	conflict := false
 	bias := BiasNeutral
@@ -162,6 +169,9 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 		reasons = append(reasons, "signals mixed/neutral → keep default weights")
 	}
 
+	if cfg.PolyObserveOnly {
+		reasons = append(reasons, "prediction markets observed only")
+	}
 	size := 1.0
 	switch bias {
 	case BiasLong, BiasShort:
@@ -186,20 +196,21 @@ func (p Policy) Evaluate(items []news.Item, markets []polymarket.Market) Decisio
 
 	enabled, weights := strategyMap(bias, aligned, conflict, cfg.PerformancePriors)
 	return Decision{
-		At:             now,
-		Bias:           bias,
-		SizeMultiplier: size,
-		NewsScore:      newsScore,
-		NewsTag:        newsTag,
-		PolyYesAvg:     polyAvg,
-		PolyTag:        polyTag,
-		Aligned:        aligned,
-		Conflict:       conflict,
-		Enabled:        enabled,
-		Weights:        weights,
-		Reasons:        reasons,
-		TopNews:        topNews(items, 5),
-		TopMarkets:     topMarkets(markets, 5),
+		At:              now,
+		Bias:            bias,
+		SizeMultiplier:  size,
+		NewsScore:       newsScore,
+		NewsTag:         newsTag,
+		PolyYesAvg:      polyAvg,
+		PolyTag:         polyTag,
+		PolyObservedTag: observed,
+		Aligned:         aligned,
+		Conflict:        conflict,
+		Enabled:         enabled,
+		Weights:         weights,
+		Reasons:         reasons,
+		TopNews:         topNews(items, 5),
+		TopMarkets:      topMarkets(markets, 5),
 	}
 }
 
@@ -246,17 +257,17 @@ func isDirectionalUp(title string) bool {
 
 func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (map[string]bool, map[string]float64) {
 	enabled := map[string]bool{
-		"ma_crossover":      true,
-		"tick_momentum":     true,
-		"mean_reversion":    true,
-		"range_breakout":    true,
-		"poly_news":         true,
-		"rsi_reversion":     true,
-		"bollinger_bounce":  true,
-		"ema_cross":         true,
-		"macd_cross":        true,
-		"donchian_breakout": true,
-		"supertrend":        true,
+		"ma_crossover":        true,
+		"tick_momentum":       true,
+		"mean_reversion":      true,
+		"range_breakout":      true,
+		"poly_news":           true,
+		"rsi_reversion":       true,
+		"bollinger_bounce":    true,
+		"ema_cross":           true,
+		"macd_cross":          true,
+		"donchian_breakout":   true,
+		"supertrend":          true,
 		"us_session_track":    true,
 		"short_term_reversal": true,
 		"overnight_fade":      true,
@@ -264,22 +275,22 @@ func strategyMap(bias Bias, aligned, conflict bool, priors map[string]float64) (
 		"manual":              true,
 	}
 	weights := map[string]float64{
-		"ma_crossover":         1.0,
-		"tick_momentum":        1.0,
-		"mean_reversion":       1.0,
-		"range_breakout":       1.0,
-		"poly_news":            0.0,
-		"rsi_reversion":        1.0,
-		"bollinger_bounce":     1.0,
-		"ema_cross":            1.0,
-		"macd_cross":           1.0,
-		"donchian_breakout":    1.0,
-		"supertrend":           1.0,
-		"us_session_track":     1.0,
-		"short_term_reversal":  1.0,
-		"overnight_fade":       1.0,
-		"macro_event_scalp":    1.0,
-		"manual":               1.0,
+		"ma_crossover":        1.0,
+		"tick_momentum":       1.0,
+		"mean_reversion":      1.0,
+		"range_breakout":      1.0,
+		"poly_news":           0.0,
+		"rsi_reversion":       1.0,
+		"bollinger_bounce":    1.0,
+		"ema_cross":           1.0,
+		"macd_cross":          1.0,
+		"donchian_breakout":   1.0,
+		"supertrend":          1.0,
+		"us_session_track":    1.0,
+		"short_term_reversal": 1.0,
+		"overnight_fade":      1.0,
+		"macro_event_scalp":   1.0,
+		"manual":              1.0,
 	}
 	switch bias {
 	case BiasLong, BiasShort:

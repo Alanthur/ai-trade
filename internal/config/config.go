@@ -10,7 +10,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.36.1-gex-flip-hysteresis"
+const Version = "0.37.0-paper-risk"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -273,7 +273,7 @@ func DefaultDirectionGateWeights() map[string]float64 {
 		"bollinger_bounce":    0.85,
 		"mean_reversion":      0.80,
 		"rsi_reversion":       0.80,
-		"tick_momentum":      0.75,
+		"tick_momentum":       0.75,
 	}
 }
 
@@ -318,40 +318,40 @@ func DefaultStrategyHorizons() map[string]string {
 // (docs/scorable-signal-events-2026-11-16.md relative bands).
 func DefaultEventWeights() map[string]float64 {
 	return map[string]float64{
-		"supertrend.flip_long":       1.15,
-		"supertrend.flip_short":      1.15,
-		"donchian.break_high":        1.15,
-		"donchian.break_low":         1.15,
-		"range.break_high":           1.12,
-		"range.break_low":            1.12,
-		"ma.golden_cross":            1.00,
-		"ma.death_cross":             1.00,
-		"ema.golden_cross":           1.00,
-		"ema.death_cross":            1.00,
-		"macd.golden_cross":          1.00,
-		"macd.death_cross":           1.00,
-		"us_session.rth_lead_long":   1.00,
-		"us_session.rth_lead_short":  1.00,
-		"macro.fomc_window":          1.05,
-		"macro.cpi_window":           1.00,
-		"macro.nfp_window":           1.00,
-		"macro.fed_speech_window":    1.00,
-		"macro.ppi_window":           0.95,
-		"macro.pce_window":           0.95,
-		"macro.other_window":         0.90,
-		"poly.news_poly_aligned":     1.00,
-		"str.open_impulse_fade":      0.90,
-		"overnight.rth_close_fade":   0.90,
-		"overnight.next_day_fade":    0.90,
-		"overnight.weekend_fade":     0.90,
-		"boll.touch_lower_fade":      0.90,
-		"boll.touch_upper_fade":      0.90,
-		"rsi.extreme_oversold":       0.90,
-		"rsi.extreme_overbought":     0.90,
-		"mr.mark_stretch_long":       0.85,
-		"mr.mark_stretch_short":      0.85,
-		"tick.momentum_burst_up":     0.85,
-		"tick.momentum_burst_down":   0.85,
+		"supertrend.flip_long":      1.15,
+		"supertrend.flip_short":     1.15,
+		"donchian.break_high":       1.15,
+		"donchian.break_low":        1.15,
+		"range.break_high":          1.12,
+		"range.break_low":           1.12,
+		"ma.golden_cross":           1.00,
+		"ma.death_cross":            1.00,
+		"ema.golden_cross":          1.00,
+		"ema.death_cross":           1.00,
+		"macd.golden_cross":         1.00,
+		"macd.death_cross":          1.00,
+		"us_session.rth_lead_long":  1.00,
+		"us_session.rth_lead_short": 1.00,
+		"macro.fomc_window":         1.05,
+		"macro.cpi_window":          1.00,
+		"macro.nfp_window":          1.00,
+		"macro.fed_speech_window":   1.00,
+		"macro.ppi_window":          0.95,
+		"macro.pce_window":          0.95,
+		"macro.other_window":        0.90,
+		"poly.news_poly_aligned":    1.00,
+		"str.open_impulse_fade":     0.90,
+		"overnight.rth_close_fade":  0.90,
+		"overnight.next_day_fade":   0.90,
+		"overnight.weekend_fade":    0.90,
+		"boll.touch_lower_fade":     0.90,
+		"boll.touch_upper_fade":     0.90,
+		"rsi.extreme_oversold":      0.90,
+		"rsi.extreme_overbought":    0.90,
+		"mr.mark_stretch_long":      0.85,
+		"mr.mark_stretch_short":     0.85,
+		"tick.momentum_burst_up":    0.85,
+		"tick.momentum_burst_down":  0.85,
 	}
 }
 
@@ -394,7 +394,7 @@ type ExchangeConfig struct {
 	Mode string `yaml:"mode"`
 	// LiveTradingEnabled is the default safety latch inherited by venues that omit their own.
 	// Live on a venue still requires that venue's latch (or this default) AND non-empty keys.
-	LiveTradingEnabled bool `yaml:"live_trading_enabled"`
+	LiveTradingEnabled bool              `yaml:"live_trading_enabled"`
 	Binance            BinanceKeysConfig `yaml:"binance"`
 	// Gate US-index CFD adapter (crypto BTC/ETH stays on Binance). Empty keys → PAPER.
 	Gate GateKeysConfig `yaml:"gate"`
@@ -875,8 +875,12 @@ func intPtr(v int) *int             { return &v }
 func boolPtr(v bool) *bool          { return &v }
 
 type RiskConfig struct {
-	MaxDrawdownPct  float64 `yaml:"max_drawdown_pct"`
-	WarnDrawdownPct float64 `yaml:"warn_drawdown_pct"`
+	MaxBookDrawdownPct    float64 `yaml:"max_book_drawdown_pct"`
+	MaxSymbolNotionalUSDT float64 `yaml:"max_symbol_notional_usdt"`
+	MaxMarkAgeSec         int     `yaml:"max_mark_age_sec"`
+	StopBypassMinHold     bool    `yaml:"stop_bypass_min_hold"`
+	MaxDrawdownPct        float64 `yaml:"max_drawdown_pct"`
+	WarnDrawdownPct       float64 `yaml:"warn_drawdown_pct"`
 }
 
 type TimezoneConfig struct {
@@ -934,10 +938,10 @@ type SignalsConfig struct {
 	// Enabled master switch (default true when section present; Default() enables).
 	Enabled *bool `yaml:"enabled"`
 	// Dir persists JSONL + latest.json (default data/signals).
-	Dir string `yaml:"dir"`
-	News NewsSignalsConfig `yaml:"news"`
+	Dir        string                  `yaml:"dir"`
+	News       NewsSignalsConfig       `yaml:"news"`
 	Polymarket PolymarketSignalsConfig `yaml:"polymarket"`
-	Steering SteeringConfig `yaml:"steering"`
+	Steering   SteeringConfig          `yaml:"steering"`
 }
 
 // NewsSignalsConfig selects a news provider.
@@ -951,29 +955,30 @@ type NewsSignalsConfig struct {
 	APIKeyEnv string `yaml:"api_key_env"`
 	// RSSFeeds optional override list.
 	RSSFeeds []string `yaml:"rss_feeds"`
-	Limit int `yaml:"limit"`
+	Limit    int      `yaml:"limit"`
 }
 
 // PolymarketSignalsConfig configures Gamma public search.
 type PolymarketSignalsConfig struct {
-	Enabled *bool `yaml:"enabled"`
-	PollIntervalSec int `yaml:"poll_interval_sec"`
-	Keywords []string `yaml:"keywords"`
-	Limit int `yaml:"limit"`
+	Enabled         *bool    `yaml:"enabled"`
+	PollIntervalSec int      `yaml:"poll_interval_sec"`
+	Keywords        []string `yaml:"keywords"`
+	Limit           int      `yaml:"limit"`
 	// BaseURL override (default https://gamma-api.polymarket.com).
 	BaseURL string `yaml:"base_url"`
 }
 
 // SteeringConfig maps signals → strategy weights / size.
 type SteeringConfig struct {
-	Enabled *bool `yaml:"enabled"`
-	PollIntervalSec int `yaml:"poll_interval_sec"`
+	PolyObserveOnly bool    `yaml:"poly_observe_only"`
+	Enabled         *bool   `yaml:"enabled"`
+	PollIntervalSec int     `yaml:"poll_interval_sec"`
 	MinNewsAbsScore float64 `yaml:"min_news_abs_score"`
-	PolyYesBullish float64 `yaml:"poly_yes_bullish"`
-	PolyYesBearish float64 `yaml:"poly_yes_bearish"`
-	SizeMultMin float64 `yaml:"size_mult_min"`
-	SizeMultMax float64 `yaml:"size_mult_max"`
-	AlignBoost float64 `yaml:"align_boost"`
+	PolyYesBullish  float64 `yaml:"poly_yes_bullish"`
+	PolyYesBearish  float64 `yaml:"poly_yes_bearish"`
+	SizeMultMin     float64 `yaml:"size_mult_min"`
+	SizeMultMax     float64 `yaml:"size_mult_max"`
+	AlignBoost      float64 `yaml:"align_boost"`
 	// RejectAgainstBias hard-skips opens that fight a clear long/short bias
 	// (bias=short + buy, or bias=long + sell). Neutral never rejects.
 	// 11/10 default false → soft size damp via steerSignal × size_mult_min; nil fallback still true.
@@ -999,6 +1004,9 @@ func (s SignalsConfig) SignalsEnabled() bool {
 
 // StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
+	ObserveOnlySymbols []string `yaml:"observe_only_symbols"`
+	MirrorExits        *bool    `yaml:"mirror_exits"`
+	ConfirmBreakout    bool     `yaml:"confirm_breakout"`
 	// Name: ma_crossover | tick_momentum | mean_reversion | range_breakout | poly_news |
 	// rsi_reversion | bollinger_bounce | ema_cross | macd_cross | donchian_breakout | supertrend |
 	// us_session_track | short_term_reversal | overnight_fade | macro_event_scalp | manual
@@ -1056,36 +1064,36 @@ type StrategyConfig struct {
 	SuperTrendMult   float64 `yaml:"supertrend_mult"`
 
 	// Short-term reversal / US-open fade (SPY·QQQ lead → crypto paper)
-	OpenWindowMin      int      `yaml:"open_window_min"`
-	FadeUntilMin       int      `yaml:"fade_until_min"`
-	MinFadeAfterMin    int      `yaml:"min_fade_after_min"`
-	ImpulseBPS         float64  `yaml:"impulse_bps"`
-	ReversalFrac       float64  `yaml:"reversal_frac"`
-	PullbackBPS        float64  `yaml:"pullback_bps"`
-	FlowWindow         int      `yaml:"flow_window"`
-	RequireFlowConfirm *bool    `yaml:"require_flow_confirm"`
-	BuyRatioMin        float64  `yaml:"buy_ratio_min"`
-	SupportLookback    int      `yaml:"support_lookback"` // reserved / unused by STR
+	OpenWindowMin      int     `yaml:"open_window_min"`
+	FadeUntilMin       int     `yaml:"fade_until_min"`
+	MinFadeAfterMin    int     `yaml:"min_fade_after_min"`
+	ImpulseBPS         float64 `yaml:"impulse_bps"`
+	ReversalFrac       float64 `yaml:"reversal_frac"`
+	PullbackBPS        float64 `yaml:"pullback_bps"`
+	FlowWindow         int     `yaml:"flow_window"`
+	RequireFlowConfirm *bool   `yaml:"require_flow_confirm"`
+	BuyRatioMin        float64 `yaml:"buy_ratio_min"`
+	SupportLookback    int     `yaml:"support_lookback"` // reserved / unused by STR
 
 	// Overnight fade / next-day reversal after large prior ET-day move
-	LargeMoveBPS         float64 `yaml:"large_move_bps"`
-	LeadMoveBPS          float64 `yaml:"lead_move_bps"`
-	LeadCalmBPS          float64 `yaml:"lead_calm_bps"`
-	LeadCalmTriggerBPS   float64 `yaml:"lead_calm_trigger_bps"`
-	LeadLookbackDays     int     `yaml:"lead_lookback_days"`
-	UseCryptoDay         *bool   `yaml:"use_crypto_day"`
-	UseLeadDay           *bool   `yaml:"use_lead_day"`
-	RequireBoth          *bool   `yaml:"require_both"`
-	EntryStartMin        int     `yaml:"entry_start_min"`
-	EntryEndMin          int     `yaml:"entry_end_min"`
-	WeekendEntry         *bool   `yaml:"weekend_entry"`
-	CloseEntry           *bool   `yaml:"close_entry"`
-	CloseWindowMin       int     `yaml:"close_window_min"`
-	FridayThresholdMult  float64 `yaml:"friday_threshold_mult"`
-	FridaySizeMult       float64 `yaml:"friday_size_mult"`
-	SundayExitHourET     int     `yaml:"sunday_exit_hour_et"`
-	SundayExitMinET      int     `yaml:"sunday_exit_min_et"`
-	MaxOpensPerDay       int     `yaml:"max_opens_per_day"`
+	LargeMoveBPS        float64 `yaml:"large_move_bps"`
+	LeadMoveBPS         float64 `yaml:"lead_move_bps"`
+	LeadCalmBPS         float64 `yaml:"lead_calm_bps"`
+	LeadCalmTriggerBPS  float64 `yaml:"lead_calm_trigger_bps"`
+	LeadLookbackDays    int     `yaml:"lead_lookback_days"`
+	UseCryptoDay        *bool   `yaml:"use_crypto_day"`
+	UseLeadDay          *bool   `yaml:"use_lead_day"`
+	RequireBoth         *bool   `yaml:"require_both"`
+	EntryStartMin       int     `yaml:"entry_start_min"`
+	EntryEndMin         int     `yaml:"entry_end_min"`
+	WeekendEntry        *bool   `yaml:"weekend_entry"`
+	CloseEntry          *bool   `yaml:"close_entry"`
+	CloseWindowMin      int     `yaml:"close_window_min"`
+	FridayThresholdMult float64 `yaml:"friday_threshold_mult"`
+	FridaySizeMult      float64 `yaml:"friday_size_mult"`
+	SundayExitHourET    int     `yaml:"sunday_exit_hour_et"`
+	SundayExitMinET     int     `yaml:"sunday_exit_min_et"`
+	MaxOpensPerDay      int     `yaml:"max_opens_per_day"`
 
 	// Macro event scalp (US CPI/NFP/FOMC/Fed Chair speech windows → index/crypto paper)
 	PostWindowSec      int     `yaml:"post_window_sec"`
@@ -1185,7 +1193,12 @@ func (s StrategyConfig) RejectAgainstBiasEnabled() bool {
 	return s.RejectAgainstBias != nil && *s.RejectAgainstBias
 }
 
-// InvertSignalsEnabled reports whether this strategy flips side + mirrors TP/SL.
+// MirrorExitsEnabled preserves the legacy exit swap unless explicitly disabled.
+func (s StrategyConfig) MirrorExitsEnabled(exec ExecutionConfig) bool {
+	return s.InvertSignalsEnabled(exec) && (s.MirrorExits == nil || *s.MirrorExits)
+}
+
+// InvertSignalsEnabled reports whether this strategy flips the open side.
 // Global execution.invert_signal forces all strategies; else honor per-strategy flag.
 func (s StrategyConfig) InvertSignalsEnabled(exec ExecutionConfig) bool {
 	if exec.InvertSignal {
@@ -1263,7 +1276,7 @@ func Default() Root {
 		Market:     MarketConfig{ID: "binance_usdm_mainnet_public"},
 		Symbols:    []string{"BTCUSDT", "ETHUSDT", "SPYUSDT", "QQQUSDT", "DIAUSDT"},
 		SymbolSets: BuiltinSymbolSets(),
-		Exchange:  defaultExchange(),
+		Exchange:   defaultExchange(),
 		Execution: ExecutionConfig{
 			InvertSignal:  false,
 			DirectionGate: defaultDirectionGate(),
@@ -1333,7 +1346,7 @@ func Default() Root {
 				Name: "mean_reversion", Qty: "0.001", Leverage: 100,
 				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				InvertSignals: boolPtr(true),
-				MarkWindow: 45, ReversionBPS: 30, CooldownSec: 180, LossCooldownSec: 360,
+				MarkWindow:    45, ReversionBPS: 30, CooldownSec: 180, LossCooldownSec: 360,
 			},
 			{
 				// Re-enabled 11/11 (was config-disabled to decorrelate vs donchian).
@@ -1365,7 +1378,7 @@ func Default() Root {
 				Name: "macd_cross", Qty: "0.001", Leverage: 100,
 				SymbolSet: SymbolSetAll, Venues: []string{"binance", "gate"},
 				InvertSignals: boolPtr(true),
-				MACDFast: 12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
+				MACDFast:      12, MACDSlow: 26, MACDSignal: 9, MACDRequireZero: true,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
@@ -1390,14 +1403,14 @@ func Default() Root {
 			{
 				// 11/10 winner — US lead → crypto paper; stay crypto (not index orders).
 				Name: "us_session_track", Qty: "0.001", Leverage: 100,
-				SymbolSet: SymbolSetCrypto,
+				SymbolSet:   SymbolSetCrypto,
 				CooldownSec: 180, LossCooldownSec: 300,
 			},
 			{
 				// US-open fade (ORR / morning-gap style) → Gate CFD us_index; own book.
 				Name: "short_term_reversal", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
-				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"gate"}, // US-index Gate CFD only
+				SymbolSet:     SymbolSetUSIndex,
+				Venues:        []string{"gate"}, // US-index Gate CFD only
 				OpenWindowMin: 15, FadeUntilMin: 30, MinFadeAfterMin: 5,
 				ImpulseBPS: 18, ReversalFrac: 0.35, PullbackBPS: 8,
 				FlowWindow: 30, BuyRatioMin: 0.52, RequireFlowConfirm: boolPtr(true),
@@ -1406,29 +1419,29 @@ func Default() Root {
 			{
 				// Prior ET-day large-move → next-day / weekend fade on Gate CFD us_index; own book.
 				Name: "overnight_fade", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
-				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"gate"}, // US-index Gate CFD only
+				SymbolSet:    SymbolSetUSIndex,
+				Venues:       []string{"gate"}, // US-index Gate CFD only
 				LargeMoveBPS: 200, LeadMoveBPS: 200,
 				LeadCalmBPS: 50, LeadCalmTriggerBPS: 100, LeadLookbackDays: 3,
 				EntryStartMin: 0, EntryEndMin: 90,
 				FridayThresholdMult: 0.85, FridaySizeMult: 1.15,
 				WeekendEntry: boolPtr(true),
-				CloseEntry: boolPtr(true), CloseWindowMin: 15,
+				CloseEntry:   boolPtr(true), CloseWindowMin: 15,
 				SundayExitHourET: 20, SundayExitMinET: 0,
 				MaxOpensPerDay: 1,
-				CooldownSec: 300, LossCooldownSec: 600,
+				CooldownSec:    300, LossCooldownSec: 600,
 			},
 			{
 				// US macro event scalp (CPI/NFP/FOMC/Fed Chair speech) on Gate CFD us_index — own book.
 				Name: "macro_event_scalp", Qty: "0.01", Leverage: 100, Enabled: boolPtr(true),
-				SymbolSet: SymbolSetUSIndex,
-				Venues:    []string{"gate"}, // US-index Gate CFD only
+				SymbolSet:     SymbolSetUSIndex,
+				Venues:        []string{"gate"}, // US-index Gate CFD only
 				PostWindowSec: 900, PrePadSec: 30, MaxHoldSec: 600,
 				MinNewsAbsScore: 0.12, LeadConfirmBPS: 8,
 				RequireLeadConfirm: boolPtr(false), RequireAligned: boolPtr(false),
-				CalendarPath: "data/macro/calendar.json",
+				CalendarPath:      "data/macro/calendar.json",
 				OneSymbolPerEvent: boolPtr(true),
-				EnableFedSpeech: boolPtr(true), SpeechWindowSec: 1200, RequireSpeechTone: boolPtr(true),
+				EnableFedSpeech:   boolPtr(true), SpeechWindowSec: 1200, RequireSpeechTone: boolPtr(true),
 				CooldownSec: 120, LossCooldownSec: 300,
 			},
 		},
@@ -1501,19 +1514,19 @@ func defaultGEX() GEXConfig {
 		"short_term_reversal", "overnight_fade", "macro_event_scalp",
 	}
 	return GEXConfig{
-		Enabled:             &on,
-		Provider:            "cboe",
-		Symbols:             []string{"SPY", "QQQ"},
-		MaxDTEDays:          7,
-		PollSec:             300,
-		PersistDir:          "data/gex",
-		PositiveThreshold:   0,
-		NegativeThreshold:   0,
-		ConfirmRefreshes:    2,
-		FlipBandPct:         0.20,
-		FlipBandPoints:      0,
-		PersistRegime:       &on,
-		Fallback:            "price_structure",
+		Enabled:           &on,
+		Provider:          "cboe",
+		Symbols:           []string{"SPY", "QQQ"},
+		MaxDTEDays:        7,
+		PollSec:           300,
+		PersistDir:        "data/gex",
+		PositiveThreshold: 0,
+		NegativeThreshold: 0,
+		ConfirmRefreshes:  2,
+		FlipBandPct:       0.20,
+		FlipBandPoints:    0,
+		PersistRegime:     &on,
+		Fallback:          "price_structure",
 		Allow: map[string][]string{
 			"trend_up":   append([]string(nil), trendPack...),
 			"trend_down": append([]string(nil), trendPack...),
@@ -1574,14 +1587,14 @@ func defaultSignals() SignalsConfig {
 			Limit:           25,
 		},
 		Steering: SteeringConfig{
-			Enabled:           &on,
-			PollIntervalSec:   60,
-			MinNewsAbsScore:   0.15,
-			PolyYesBullish:    0.58,
-			PolyYesBearish:    0.42,
-			SizeMultMin:       0.4,
-			SizeMultMax:       1.0,
-			AlignBoost:        0.2,
+			Enabled:         &on,
+			PollIntervalSec: 60,
+			MinNewsAbsScore: 0.15,
+			PolyYesBullish:  0.58,
+			PolyYesBearish:  0.42,
+			SizeMultMin:     0.4,
+			SizeMultMax:     1.0,
+			AlignBoost:      0.2,
 			// 11/10 sample-gather: soft size damp (steerSignal × size_mult_min) instead of hard skip.
 			RejectAgainstBias: boolPtr(false),
 		},
@@ -1725,6 +1738,10 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.AutoResetConsecutiveRejects != 0 {
 		out.Paper.AutoResetConsecutiveRejects = overlay.Paper.AutoResetConsecutiveRejects
 	}
+	out.Risk.MaxBookDrawdownPct = overlay.Risk.MaxBookDrawdownPct
+	out.Risk.MaxSymbolNotionalUSDT = overlay.Risk.MaxSymbolNotionalUSDT
+	out.Risk.MaxMarkAgeSec = overlay.Risk.MaxMarkAgeSec
+	out.Risk.StopBypassMinHold = overlay.Risk.StopBypassMinHold
 	if overlay.Risk.MaxDrawdownPct != 0 {
 		out.Risk.MaxDrawdownPct = overlay.Risk.MaxDrawdownPct
 	}
@@ -2160,6 +2177,7 @@ func mergeSignals(base, overlay SignalsConfig) SignalsConfig {
 	if overlay.Polymarket.BaseURL != "" {
 		out.Polymarket.BaseURL = overlay.Polymarket.BaseURL
 	}
+	out.Steering.PolyObserveOnly = overlay.Steering.PolyObserveOnly
 	if overlay.Steering.Enabled != nil {
 		out.Steering.Enabled = overlay.Steering.Enabled
 	}

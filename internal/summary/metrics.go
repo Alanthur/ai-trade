@@ -19,9 +19,10 @@ const MetricDefinitions = `
 |------|------|
 | 成交笔数 (fill_count) | 当日 JSONL 中全部成交记录数（开/加/减/平） |
 | 已平/减仓笔数 (closed_trade_count) | action 为 reduce 或 close 的成交笔数（有已实现盈亏） |
-| **胜率 (win_rate)** | **盈利的已平/减仓笔数 / 已平/减仓笔数**。盈利 = realized_pnl > 0。未平仓开仓不计入。 |
+| **胜率 (win_rate)** | **盈利的已平/减仓笔数 / 已平/减仓笔数**。盈利按分摊开仓费后的净额大于零计算。未平仓开仓不计入。 |
 | 方向命中率 | 一期报告不计算；属长期观察项，**不是**验收门槛，更不是已达成 90%。 |
-| 已实现 PnL | 当日所有 reduce/close 的 realized_pnl 之和（已扣该笔平仓手续费） |
+| 平仓净盈亏 | 平仓记录的 realized_pnl 减去配对开仓费，跨日按平仓日归属。滑点已计入成交价。 |
+| 交易余额变化 | 当天平仓记录合计减去当天开仓费，不含重置补款。 |
 | 手续费合计 | 当日全部成交 fee 之和 |
 | 滑点成本合计 | 当日全部成交 slippage 字段之和 |
 | 最大回撤 (日内) | **池**权益曲线（各策略末知权益之和随时间推进，含无当日快照的结转本）相对当日池峰值的最大回撤百分比 |
@@ -30,12 +31,13 @@ const MetricDefinitions = `
 | 按策略 (by_strategy) | 按 fill.strategy_id 拆分的成交/胜率/已实现 PnL/手续费，便于同日对比 |
 | 策略期末附录 | 各策略单独期末权益/余额/未实现；carried_equity=true 表示该日本无新快照、使用结转权益（附录；主表用池合计） |
 
-说明：高胜率低盈亏比仍可能亏钱；费用与滑点已计入 realized。**不要把胜率当作「准确率 ≥ 90%」**。
+平仓记录字段 realized_pnl 仅扣平仓费，比较策略请用 net_closed_pnl。**不要把胜率当作「准确率 ≥ 90%」**。
 一期「高频纸交易」= 短持仓 WS mark/aggTrade/1m 模拟，**不是**交易所托管级超低延迟 HFT。
 `
 
 // SymbolPnL is realized PnL and fees broken down by symbol.
 type SymbolPnL struct {
+	NetClosedPnL string `json:"net_closed_pnl"`
 	Symbol       string `json:"symbol"`
 	RealizedPnL  string `json:"realized_pnl"`
 	Fees         string `json:"fees"`
@@ -46,6 +48,7 @@ type SymbolPnL struct {
 
 // StrategyPnL is realized PnL / fees / win rate broken down by strategy_id.
 type StrategyPnL struct {
+	NetClosedPnL string `json:"net_closed_pnl"`
 	StrategyID   string `json:"strategy_id"`
 	RealizedPnL  string `json:"realized_pnl"`
 	Fees         string `json:"fees"`
@@ -70,38 +73,40 @@ type StrategyBookEnd struct {
 
 // DailyMetrics is the Phase-1 end-of-day aggregate.
 type DailyMetrics struct {
-	Date             string               `json:"date"` // YYYY-MM-DD in day-cut TZ
-	Timezone         string               `json:"timezone"`
-	DayStart         time.Time            `json:"day_start"`
-	DayEnd           time.Time            `json:"day_end"`
-	FillCount        int                  `json:"fill_count"`
-	OpenFillCount    int                  `json:"open_fill_count"`    // open + increase
-	ClosedTradeCount int                  `json:"closed_trade_count"` // reduce + close
-	WinCount         int                  `json:"win_count"`
-	LossCount        int                  `json:"loss_count"`
-	BreakevenCount   int                  `json:"breakeven_count"`
-	WinRate          string               `json:"win_rate"` // e.g. "0.5000" or "n/a"
-	WinRateNote      string               `json:"win_rate_note"`
-	RealizedPnL      string               `json:"realized_pnl"`
-	TotalFees        string               `json:"total_fees"`
-	TotalSlippage    string               `json:"total_slippage"`
-	MaxDrawdownPct   string               `json:"max_drawdown_pct_intraday"`
+	NetClosedPnL        string    `json:"net_closed_pnl"`
+	TradingBalanceDelta string    `json:"trading_balance_delta"`
+	Date                string    `json:"date"` // YYYY-MM-DD in day-cut TZ
+	Timezone            string    `json:"timezone"`
+	DayStart            time.Time `json:"day_start"`
+	DayEnd              time.Time `json:"day_end"`
+	FillCount           int       `json:"fill_count"`
+	OpenFillCount       int       `json:"open_fill_count"`    // open + increase
+	ClosedTradeCount    int       `json:"closed_trade_count"` // reduce + close
+	WinCount            int       `json:"win_count"`
+	LossCount           int       `json:"loss_count"`
+	BreakevenCount      int       `json:"breakeven_count"`
+	WinRate             string    `json:"win_rate"` // e.g. "0.5000" or "n/a"
+	WinRateNote         string    `json:"win_rate_note"`
+	RealizedPnL         string    `json:"realized_pnl"`
+	TotalFees           string    `json:"total_fees"`
+	TotalSlippage       string    `json:"total_slippage"`
+	MaxDrawdownPct      string    `json:"max_drawdown_pct_intraday"`
 	// StartEquity / EndEquity / EndBalance / EndUnrealized are **pool totals**
 	// (sum across strategy books), not a single-book snapshot.
-	StartEquity      string               `json:"start_equity,omitempty"`
-	EndEquity        string               `json:"end_equity,omitempty"`
-	EndBalance       string               `json:"end_balance,omitempty"`
-	EndUnrealized    string               `json:"end_unrealized_pnl,omitempty"`
-	PeakEquityDay    string               `json:"peak_equity_day,omitempty"`
-	BySymbol         []SymbolPnL          `json:"by_symbol"`
-	ByStrategy       []StrategyPnL        `json:"by_strategy,omitempty"`
+	StartEquity   string        `json:"start_equity,omitempty"`
+	EndEquity     string        `json:"end_equity,omitempty"`
+	EndBalance    string        `json:"end_balance,omitempty"`
+	EndUnrealized string        `json:"end_unrealized_pnl,omitempty"`
+	PeakEquityDay string        `json:"peak_equity_day,omitempty"`
+	BySymbol      []SymbolPnL   `json:"by_symbol"`
+	ByStrategy    []StrategyPnL `json:"by_strategy,omitempty"`
 	// ByStrategyEnd lists each book's end equity (appendix; includes carried idle books).
-	ByStrategyEnd    []StrategyBookEnd    `json:"by_strategy_end,omitempty"`
-	OpenPositions    []paper.PositionView `json:"open_positions"`
-	EquityPoints     int                  `json:"equity_snapshot_count"`
+	ByStrategyEnd []StrategyBookEnd    `json:"by_strategy_end,omitempty"`
+	OpenPositions []paper.PositionView `json:"open_positions"`
+	EquityPoints  int                  `json:"equity_snapshot_count"`
 	// CarriedBookCount is how many active books contributed via carried (non-day) equity.
-	CarriedBookCount int                  `json:"carried_book_count,omitempty"`
-	AccuracyClaim    string               `json:"accuracy_claim"` // always an honest disclaimer
+	CarriedBookCount int    `json:"carried_book_count,omitempty"`
+	AccuracyClaim    string `json:"accuracy_claim"` // always an honest disclaimer
 }
 
 // Input is the raw ledger data for one computation.
@@ -194,7 +199,7 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		DayStart:      start,
 		DayEnd:        end,
 		WinRate:       "n/a",
-		WinRateNote:   "胜率 = 盈利的已平/减仓笔数 / 已平/减仓笔数（realized_pnl > 0）。非方向命中率，非模型准确率。",
+		WinRateNote:   "胜率 = 盈利的已平/减仓笔数 / 已平/减仓笔数（扣双边手续费后大于零）。非方向命中率，非模型准确率。",
 		AccuracyClaim: "一期不宣称准确率≥90%；本报告胜率仅为已平仓盈亏占比，样本不足时无统计意义。",
 		OpenPositions: []paper.PositionView{},
 		BySymbol:      []SymbolPnL{},
@@ -202,6 +207,7 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 	}
 
 	type agg struct {
+		net      decimal.Decimal
 		realized decimal.Decimal
 		fees     decimal.Decimal
 		fills    int
@@ -212,12 +218,40 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 	bySym := map[string]*agg{}
 	byStrat := map[string]*agg{}
 
+	netTotal, entryFees := decimal.Zero, decimal.Zero
 	realizedTotal := decimal.Zero
 	feesTotal := decimal.Zero
 	slipTotal := decimal.Zero
 
-	for _, f := range in.Fills {
-		if f.Time.Before(start) || !f.Time.Before(end) {
+	// Allocate entry fees at the average remaining cost, including overnight opens.
+	fills := append([]paper.Fill(nil), in.Fills...)
+	sort.SliceStable(fills, func(i, j int) bool { return fills[i].Time.Before(fills[j].Time) })
+	type lot struct{ qty, fee decimal.Decimal }
+	held := make(map[[2]string]lot)
+	for _, f := range fills {
+		if !f.Time.Before(end) {
+			break
+		}
+		key := [2]string{f.StrategyID, string(f.Symbol)}
+		p := held[key]
+		qty := parseDec(f.Qty)
+		matched := decimal.Zero
+		switch f.Action {
+		case "open", "increase":
+			if f.Action == "open" {
+				p = lot{}
+			}
+			held[key] = lot{p.qty.Add(qty), p.fee.Add(parseDec(f.Fee))}
+		case "close", "reduce":
+			if f.Action == "close" || !p.qty.IsPositive() || qty.GreaterThanOrEqual(p.qty) {
+				matched = p.fee
+				delete(held, key)
+			} else if qty.IsPositive() {
+				matched = p.fee.Mul(qty).Div(p.qty)
+				held[key] = lot{p.qty.Sub(qty), p.fee.Sub(matched)}
+			}
+		}
+		if f.Time.Before(start) {
 			continue
 		}
 		m.FillCount++
@@ -250,6 +284,7 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		switch f.Action {
 		case "open", "increase":
 			m.OpenFillCount++
+			entryFees = entryFees.Add(fee)
 		case "reduce", "close":
 			m.ClosedTradeCount++
 			a.closed++
@@ -258,6 +293,10 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 			realizedTotal = realizedTotal.Add(r)
 			a.realized = a.realized.Add(r)
 			sa.realized = sa.realized.Add(r)
+			r = r.Sub(matched)
+			netTotal = netTotal.Add(r)
+			a.net = a.net.Add(r)
+			sa.net = sa.net.Add(r)
 			switch {
 			case r.GreaterThan(decimal.Zero):
 				m.WinCount++
@@ -279,6 +318,8 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		m.WinRate = wr.StringFixed(4)
 	}
 
+	m.NetClosedPnL = netTotal.StringFixed(8)
+	m.TradingBalanceDelta = realizedTotal.Sub(entryFees).StringFixed(8)
 	m.RealizedPnL = realizedTotal.StringFixed(8)
 	m.TotalFees = feesTotal.StringFixed(8)
 	m.TotalSlippage = slipTotal.StringFixed(8)
@@ -293,6 +334,7 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		m.BySymbol = append(m.BySymbol, SymbolPnL{
 			Symbol:       s,
 			RealizedPnL:  a.realized.StringFixed(8),
+			NetClosedPnL: a.net.StringFixed(8),
 			Fees:         a.fees.StringFixed(8),
 			FillCount:    a.fills,
 			ClosedTrades: a.closed,
@@ -315,6 +357,7 @@ func computeWindow(in Input, start, end time.Time, dateLabel string) DailyMetric
 		m.ByStrategy = append(m.ByStrategy, StrategyPnL{
 			StrategyID:   s,
 			RealizedPnL:  a.realized.StringFixed(8),
+			NetClosedPnL: a.net.StringFixed(8),
 			Fees:         a.fees.StringFixed(8),
 			FillCount:    a.fills,
 			ClosedTrades: a.closed,

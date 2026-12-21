@@ -12,6 +12,16 @@
 
 策略评分（`0.35.3+`）：平仓按 `sign(pnl)×ceil(|pnl|/10)` 记账至 `data/paper/strategy_scores.json`，复盘打印；**不**据此拒单。
 
+## 0.37 模拟盘运行与复盘
+
+仓库提供的 `configs/default.yaml` 明确指定 `mode: paper`。日常启动继续读取已有账本。配置解析失败时主程序退出。使用 `-smoke` 会强制产生测试成交，请在独立工作目录使用空账本、隔离路径并关闭通知。
+
+- 单策略回撤达到 20% 后阻止该账本开新仓。同品种同向合计名义金额上限为 3,000 USDT，依据标记价检查。行情时间超过 30 秒时停止开新仓。策略限亏按本地成交日累计，包含开仓费，从磁盘恢复。自动重置等到全部平仓，不清除当日限亏。
+- Polymarket 仅记录，原始分类保存在 `poly_observed_tag`。BTC 与 ETH 分别更新市场状态，趋势策略检查交易方向。反向策略保留其独立规则。波动筛选使用往返成本加 8 个基点，属于实验参数。
+- `range_breakout` 需要下一根 1 分钟收盘仍在原区间外。BTC 只记录信号。日志里的 `signal outcome` 包含 5、15、30 分钟的方向收益和估算扣费收益，按标记价估算。数据缺口或重启可能使观察不完整。
+- 权重可压低单笔名义金额上限。逆向折扣作用于计算后的数量，低于最低金额就跳过。常驻程序统一负责算量，撮合层不再按目标收益放大订单。
+- 运行时每分钟输出 `heartbeat`，过期标记价和长间隔记入告警日志。进程退出后自身无法发出告警。启动时回查过去 14 天，只在有成交且两份日报均缺失时补报。重置日复盘合并归档和当前成交。原有日报保留。复核旧日期时可使用 `go run ./cmd/review -date YYYY-MM-DD -out data/recomputed`。
+
 ## 唯一主入口（常驻进程）
 
 ```powershell
@@ -58,7 +68,7 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 | 动作 | 规则 |
 |------|------|
 | **开仓** | 按信号 `MoveFrac` 算 `qty_needed`，使 `move_usdt = frac×mark×qty ≥ min_open_move_usdt`（纸盘默认 **12**；趋势族策略覆盖 **7**、回归族 **12**）；再按**本策略纸账户**可用保证金 × `strategies[].leverage`（≤ `paper.max_leverage`）得到 `max_qty`。最终 `qty = clamp(max(qty_needed, yaml qty), …, max_qty)`。够则按放大后的 qty 开仓（可远大于 yaml 默认 `0.001`）；即便满保证金仍 `move_usdt <` 阈值 → **跳过**并 INFO。旧键 `min_open_target_pnl_usdt` 默认 **0**/关闭。 |
-| **平仓 / 减仓 / 翻仓前平仓** | ① 持仓未满 `min_hold_sec` → **一律跳过**（含止损）。② 满持仓后若 `|realized| < min_close` 且未触发 `stop_loss_bps`/`take_profit_bps`（或可选 abs）→ 跳过；bps 止损可在 abs 未达标时仍平。INFO 约 30s 节流 |
+| **平仓 / 减仓 / 翻仓前平仓** | 使用预计扣费后净盈亏。普通退出遵守最短持仓，保护止损可提前平仓。 |
 
 **算例（500U × 100x BTC）**：权益 500、杠杆 100 → 约 **5 万 USDT** 名义；BTC mark=100000 时 `max_qty ≈ 0.5`。12 bps 信号要凑满 10U 波动：`qty_needed = 10 / (0.0012 × 100000) ≈ 0.083`，远小于 `max_qty` → **按 ~0.083 开仓**（不是卡在 0.001 上直接跳过）。多策略时**每个 book 各自 500U**，互不共用保证金。
 
@@ -131,7 +141,7 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 ### 亏损策略反向（0.21 · invert_signals）
 
-- **语义**：把近期亏得多的策略当反向指标——原信号多→做空、空→做多；原止损 bps → 我们止盈、原止盈 → 我们止损（镜像）。
+- 开启 `invert_signals` 只决定是否翻转开仓方向。反向策略默认交换止盈止损，`tick_momentum` 配置了 `mirror_exits: false` 以保留标准退出参数。
 - **配置**：优先每策略 `invert_signals: true`；也可 `execution.invert_signal: true` 全局翻转。首版静态名单来自 11/10 尸检：`tick_momentum` / `macd_cross` / `mean_reversion`；赢家（`rsi_reversion` / `us_session_track`）保持正向。
 - **风控不变**：日亏帽 / 名义帽 / `one_symbol_open` / `auto_reset` 仍生效；默认仍 **PAPER**（不启用 LIVE）。
 - **演进**：后续可用滚动复盘统计自动标 invert；先纸盘验证，无盈利保证。
@@ -140,8 +150,8 @@ TRADE close tick_momentum ETHUSDT buy qty=0.01 price=3401.2 realized_pnl=-0.1500
 
 - **Regime 门控**：双均线分离 + 价格相对慢均（Coinquant ADX>25 代理）。强趋势关闭/削弱 `mean_reversion` / `rsi_reversion` / `bollinger_bounce`；震荡削弱纯动量/突破/`ema_cross`/`macd_cross`/`donchian`/`supertrend`。
 - **减无效交易**：提高 `reversion_bps` / `momentum_bps` / `breakout_bps`，加 `cooldown_sec` 与亏损后 `loss_cooldown_sec`（文献：短周期毛利常 < taker 往返成本）。
-- **最短持仓（0.14）**：`min_hold_sec`（默认 **60**）内禁止一切平仓/减仓/翻仓（信号、止盈、scratch、止损全挡）。选择：**min_hold 前无任何平仓**；硬强平未在纸盘实现。目标：消灭尸检里 ≤5s 闪平。
-- **按 bps 出场（0.14）**：主止损 `stop_loss_bps`（默认 **30**，应 ≥ 往返费+滑 ~16bps）；主止盈 `take_profit_bps`（默认 **50**）。旧键 `stop_loss_abs_pnl_usdt` / `take_profit_abs_pnl_usdt` 默认 **0**（弃用为 primary，仍可选手动覆盖）。
+- 最短持仓默认 120 秒。配置 `risk.stop_bypass_min_hold: true` 时，满足保护止损阈值可以提前退出。
+- 止损默认 40 个基点，止盈默认 80 个基点。按预计净盈亏除以开仓名义金额计算。
 - **与 min_close 交互**：`min_close_abs_pnl_usdt=10` 仍挡 scratch；**`stop_loss_bps` 触发时可无视 abs 下限平仓**（名义放大后固定 8U 止损≈4bps 会必亏费）。
 - **Funding**：公开 REST `premiumIndex`（无 key）轮询；`|funding| ≥ pause_funding_abs` 时暂停逆资金费方向的新开仓。
 - **硬风控**：全池回撤 ≤20% 不变；杠杆默认仍 **100x**。**不保证盈利**。
@@ -242,7 +252,7 @@ YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`cfd_enabl
 | `exchange.venues` | `[binance, gate]` | 并发 venues；订单 fan-out |
 | `exchange.name` | `binance` | legacy 单选（`venues` 空时当作单元素列表） |
 | `strategies[].venues` | 空=全开 | 策略级 venue allowlist（us_index → `[binance, gate]`） |
-| `exchange.mode` | `auto` | `auto`\|`paper`\|`live`；空密钥 → PAPER |
+| `exchange.mode` | `paper` | `auto`\|`paper`\|`live`；空密钥 → PAPER |
 | `exchange.live_trading_enabled` | `false` | LIVE 硬开关；仅有密钥不够 |
 | `exchange.binance.enabled` | `true` | `false` → 从 EnabledVenues 剔除 |
 | `exchange.binance.api_key` / `api_secret` | 空 | 后备；优先 env `BINANCE_API_KEY` / `BINANCE_API_SECRET` |
@@ -256,9 +266,9 @@ YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`cfd_enabl
 | `paper.taker_fee_rate` | `0.0004` | 市价 taker 费率 |
 | `paper.slippage_bps` | `4` | 单向滑点（基点） |
 | `paper.min_close_abs_pnl_usdt` | `10` | 平仓 `|realized|` 下限（挡 scratch）；`0` 关闭。YAML 可显式写 `0` |
-| `paper.min_hold_sec` | `60` | 最短持仓秒数；此前禁止一切平仓；`0` 关闭 |
-| `paper.stop_loss_bps` | `30` | 主止损：亏损/名义（bps）；可低于 min_close 仍平；`0` 关闭 |
-| `paper.take_profit_bps` | `50` | 主止盈：盈利/名义（bps）；`0` 关闭 |
+| `paper.min_hold_sec` | `120` | 普通退出最短持仓，`0` 关闭 |
+| `paper.stop_loss_bps` | `40` | 主止损：亏损/名义（bps）；可低于 min_close 仍平；`0` 关闭 |
+| `paper.take_profit_bps` | `80` | 主止盈：盈利/名义（bps）；`0` 关闭 |
 | `paper.stop_loss_abs_pnl_usdt` | `0` | （弃用 primary）可选绝对 USDT 止损；prefer bps |
 | `paper.take_profit_abs_pnl_usdt` | `0` | （可选）绝对 USDT 止盈；prefer bps |
 | `paper.pause_funding_abs` | `0.0005` | `\|funding\|` 达阈值时暂停逆势开仓；`0` 关闭 |
@@ -267,7 +277,7 @@ YAML：`exchange.venues` 含 `gate`，`exchange.gate.enabled: true`，`cfd_enabl
 | `strategies[].leverage` | `100` | 开仓杠杆（≤ `paper.max_leverage`）；用于算 `max_qty≈avail×lev/mark`，勿再默认成 5x |
 | `strategies[].cooldown_sec` | 见 YAML | 同品种信号冷却；亏损另加 `loss_cooldown_sec` |
 | `paper.min_open_target_pnl_usdt` | `0` | （旧）可选 soft size-up 目标；默认关闭。勿与 move 门槛混淆 |
-| `paper.min_edge_bps` | `12` | soft size-up / `poly_news` 开仓波动代理（基点） |
+| `paper.min_edge_bps` | `18` | soft size-up / `poly_news` 开仓波动代理（基点） |
 | `risk.max_drawdown_pct` | `20` | 全策略合计相对峰值最大回撤；触及后只平不开 |
 | `risk.warn_drawdown_pct` | `12` | 回撤预警阈值 |
 | `timezone.day_cut` | `local` | 日切使用本机本地时区 |
@@ -366,7 +376,8 @@ go run ./cmd/aitrade -smoke-chart -window 20261027-1500
 |------|------|
 | 成交笔数 | 当日全部 fill（开/加/减/平） |
 | **胜率** | 盈利的已平/减仓笔数 ÷ 已平/减仓笔数 |
-| 已实现 PnL | 当日 reduce/close 的 `realized_pnl` 之和 |
+| 平仓净盈亏 | `net_closed_pnl` 按平仓日归属，扣除对应的开仓费。`realized_pnl` 保留旧口径。 |
+| 交易余额变化 | `trading_balance_delta` 当日平仓记录合计减当日开仓费，剔除重置补款。 |
 | 手续费 / 滑点 | 当日全部 fill 的 fee / slippage 合计 |
 | 日内最大回撤 | 当日权益曲线相对当日峰值的最大回撤 % |
 | **按策略** | `by_strategy`：成交 / 胜率 / 已实现 PnL / 手续费，便于同日对比 |
@@ -436,7 +447,7 @@ go build -o aitrade.exe ./cmd/aitrade
 .\aitrade.exe -config configs/default.yaml
 ```
 
-日志由进程内按**本地日历日**写入 `data/aitrade-YYYY-MM-DD.log`（日切时区同 `timezone.day_cut`，默认本机 local / 可用 Asia/Shanghai），跨日或启动发现日期变化时自动滚到新文件，并删除超过**最近 3 天**的旧日志。stdout/stderr（含 TRADE 行）会 tee 进当日文件，**不要**再 `>> data/aitrade.log`。
+日志由进程内按**本地日历日**写入 `data/aitrade-YYYY-MM-DD.log`（日切时区同 `timezone.day_cut`，默认本机 local / 可用 Asia/Shanghai），跨日或启动发现日期变化时自动滚到新文件，并删除超过**最近 21 天**的旧日志。stdout/stderr（含 TRADE 行）会 tee 进当日文件，**不要**再 `>> data/aitrade.log`。
 
 详细复盘与文献引用见 Project docs：`strategy-optimize-2026-10-26.md`。
 

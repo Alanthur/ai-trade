@@ -12,18 +12,23 @@ import (
 // Intentionally narrow: strategy toggles, notional caps, research gates, GEX knobs.
 // Excludes charts, LIVE credentials, telegram tokens, and unrelated daemon paths.
 type EvidenceKnobs struct {
-	Strategies   []EvidenceStrategyToggle `json:"strategies"`
-	NotionalCaps EvidenceNotionalCaps     `json:"notional_caps"`
-	Research     EvidenceResearchKnobs    `json:"research"`
-	GEX          EvidenceGEXKnobs         `json:"gex"`
+	Risk            RiskConfig               `json:"risk"`
+	PolyObserveOnly bool                     `json:"poly_observe_only"`
+	Strategies      []EvidenceStrategyToggle `json:"strategies"`
+	NotionalCaps    EvidenceNotionalCaps     `json:"notional_caps"`
+	Research        EvidenceResearchKnobs    `json:"research"`
+	GEX             EvidenceGEXKnobs         `json:"gex"`
 }
 
 // EvidenceStrategyToggle is one strategy's enable/invert fingerprint entry.
 type EvidenceStrategyToggle struct {
-	Name          string   `json:"name"`
-	Enabled       bool     `json:"enabled"`
-	InvertSignals bool     `json:"invert_signals"`
-	MaxNotional   *float64 `json:"max_notional_usdt,omitempty"`
+	ObserveOnlySymbols []string `json:"observe_only_symbols,omitempty"`
+	ConfirmBreakout    bool     `json:"confirm_breakout"`
+	MirrorExits        bool     `json:"mirror_exits"`
+	Name               string   `json:"name"`
+	Enabled            bool     `json:"enabled"`
+	InvertSignals      bool     `json:"invert_signals"`
+	MaxNotional        *float64 `json:"max_notional_usdt,omitempty"`
 }
 
 // EvidenceNotionalCaps covers paper-level size / loss caps that change open sizing.
@@ -84,19 +89,19 @@ type EvidenceMetaLabel struct {
 
 // EvidenceGEXKnobs fingerprints US GEX gating knobs (flip band hysteresis included).
 type EvidenceGEXKnobs struct {
-	Enabled             bool                `json:"enabled"`
-	Provider            string              `json:"provider"`
-	Symbols             []string            `json:"symbols"`
-	MaxDTEDays          int                 `json:"max_dte_days"`
-	PollSec             int                 `json:"poll_sec"`
-	PositiveThreshold   float64             `json:"positive_threshold"`
-	NegativeThreshold   float64             `json:"negative_threshold"`
-	ConfirmRefreshes    int                 `json:"confirm_refreshes"`
-	FlipBandPct         float64             `json:"flip_band_pct"`
-	FlipBandPoints      float64             `json:"flip_band_points"`
-	PersistRegime       bool                `json:"persist_regime"`
-	Fallback            string              `json:"fallback"`
-	Allow               map[string][]string `json:"allow"`
+	Enabled           bool                `json:"enabled"`
+	Provider          string              `json:"provider"`
+	Symbols           []string            `json:"symbols"`
+	MaxDTEDays        int                 `json:"max_dte_days"`
+	PollSec           int                 `json:"poll_sec"`
+	PositiveThreshold float64             `json:"positive_threshold"`
+	NegativeThreshold float64             `json:"negative_threshold"`
+	ConfirmRefreshes  int                 `json:"confirm_refreshes"`
+	FlipBandPct       float64             `json:"flip_band_pct"`
+	FlipBandPoints    float64             `json:"flip_band_points"`
+	PersistRegime     bool                `json:"persist_regime"`
+	Fallback          string              `json:"fallback"`
+	Allow             map[string][]string `json:"allow"`
 }
 
 // BuildEvidenceKnobs extracts the stable whitelist from Root.
@@ -110,10 +115,13 @@ func BuildEvidenceKnobs(root Root) EvidenceKnobs {
 				continue
 			}
 			strats = append(strats, EvidenceStrategyToggle{
-				Name:          name,
-				Enabled:       c.IsEnabled(),
-				InvertSignals: c.InvertSignalsEnabled(root.Execution),
-				MaxNotional:   c.MaxNotionalUSDT,
+				Name:               name,
+				Enabled:            c.IsEnabled(),
+				InvertSignals:      c.InvertSignalsEnabled(root.Execution),
+				MirrorExits:        c.MirrorExitsEnabled(root.Execution),
+				ConfirmBreakout:    c.ConfirmBreakout,
+				ObserveOnlySymbols: c.ObserveOnlySymbols,
+				MaxNotional:        c.MaxNotionalUSDT,
 			})
 		}
 	} else {
@@ -123,10 +131,13 @@ func BuildEvidenceKnobs(root Root) EvidenceKnobs {
 			name = "ma_crossover"
 		}
 		strats = append(strats, EvidenceStrategyToggle{
-			Name:          name,
-			Enabled:       c.IsEnabled(),
-			InvertSignals: c.InvertSignalsEnabled(root.Execution),
-			MaxNotional:   c.MaxNotionalUSDT,
+			Name:               name,
+			Enabled:            c.IsEnabled(),
+			InvertSignals:      c.InvertSignalsEnabled(root.Execution),
+			MirrorExits:        c.MirrorExitsEnabled(root.Execution),
+			ConfirmBreakout:    c.ConfirmBreakout,
+			ObserveOnlySymbols: c.ObserveOnlySymbols,
+			MaxNotional:        c.MaxNotionalUSDT,
 		})
 	}
 	sort.Slice(strats, func(i, j int) bool {
@@ -137,7 +148,9 @@ func BuildEvidenceKnobs(root Root) EvidenceKnobs {
 	allow := cloneStringListMap(root.GEX.Allow)
 
 	return EvidenceKnobs{
-		Strategies: strats,
+		Strategies:      strats,
+		Risk:            root.Risk,
+		PolyObserveOnly: root.Signals.Steering.PolyObserveOnly,
 		NotionalCaps: EvidenceNotionalCaps{
 			MaxNotionalUSDT:  root.Paper.MaxNotionalFloor(),
 			MaxDailyLossUSDT: root.Paper.MaxDailyLossFloor(),

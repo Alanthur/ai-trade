@@ -16,7 +16,15 @@ import (
 	"ai-trade/internal/exchange"
 )
 
+func isolateTelegram(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"AITRADE_TELEGRAM_BOT_TOKEN", "AITRADE_TELEGRAM_CHAT_ID", "AITRADE_TELEGRAM_DM_CHAT_ID", userIDEnvAlias} {
+		t.Setenv(key, "")
+	}
+}
+
 func TestResolveDisabledWhenEnabledFalse(t *testing.T) {
+	isolateTelegram(t)
 	off := false
 	res := Resolve(config.TelegramConfig{
 		Enabled:  &off,
@@ -32,6 +40,7 @@ func TestResolveDisabledWhenEnabledFalse(t *testing.T) {
 }
 
 func TestResolveDisabledWhenSecretsEmpty(t *testing.T) {
+	isolateTelegram(t)
 	on := true
 	res := Resolve(config.TelegramConfig{Enabled: &on}, nil)
 	if res.Enabled {
@@ -40,6 +49,7 @@ func TestResolveDisabledWhenSecretsEmpty(t *testing.T) {
 }
 
 func TestResolveDisabledWhenNoValidDestinations(t *testing.T) {
+	isolateTelegram(t)
 	on := true
 	res := Resolve(config.TelegramConfig{
 		Enabled:  &on,
@@ -79,6 +89,7 @@ func TestResolveEnvOverridesYAML(t *testing.T) {
 }
 
 func TestResolveMultiGroupAndDM(t *testing.T) {
+	isolateTelegram(t)
 	on := true
 	res := Resolve(config.TelegramConfig{
 		Enabled:     &on,
@@ -180,11 +191,12 @@ func TestFormatHTMLOpenAndClose(t *testing.T) {
 }
 
 func TestBotSendsAsync(t *testing.T) {
+	isolateTelegram(t)
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
 		if !strings.Contains(r.URL.Path, "/botTESTTOKEN/sendMessage") {
-			t.Errorf("path=%s", r.URL.Path)
+			t.Error("unexpected bot API endpoint")
 		}
 		body, _ := io.ReadAll(r.Body)
 		var req sendMessageReq
@@ -192,7 +204,7 @@ func TestBotSendsAsync(t *testing.T) {
 			t.Errorf("json: %v", err)
 		}
 		if req.ChatID != "-1001" || req.ParseMode != "HTML" {
-			t.Errorf("req=%+v", req)
+			t.Error("unexpected destination or parse mode")
 		}
 		_, _ = w.Write([]byte(`{"ok":true,"result":{}}`))
 	}))
@@ -226,6 +238,7 @@ func TestBotSendsAsync(t *testing.T) {
 }
 
 func TestBotFanOutMultiChatOneFailureContinues(t *testing.T) {
+	isolateTelegram(t)
 	var (
 		mu    sync.Mutex
 		chats []string
@@ -291,6 +304,7 @@ func TestBotFanOutMultiChatOneFailureContinues(t *testing.T) {
 }
 
 func TestNewNopWhenDisabled(t *testing.T) {
+	isolateTelegram(t)
 	n := New(config.TelegramConfig{}, slog.Default())
 	if n.Enabled() {
 		t.Fatal("default config must be nop")

@@ -17,11 +17,11 @@ import (
 
 // autoResetState tracks consecutive soft-trip rejects and cooldown for paper auto-reset.
 type autoResetState struct {
-	mu               sync.Mutex
-	consecutive      int
-	lastReset        time.Time
-	resetting        bool
-	startupChecked   bool
+	mu             sync.Mutex
+	consecutive    int
+	lastReset      time.Time
+	resetting      bool
+	startupChecked bool
 }
 
 func (a *App) noteOpenBlock(err error) {
@@ -115,9 +115,17 @@ func (a *App) tryAutoReset(reason string) {
 	}()
 
 	// Serialize against open/close while we archive books.
+	a.archiveMu.Lock()
+	defer a.archiveMu.Unlock()
 	a.tradeMu.Lock()
 	defer a.tradeMu.Unlock()
 
+	for _, b := range a.books {
+		if len(b.engine.Account().Snapshot().Positions) != 0 {
+			a.log.Warn("paper reset deferred until flat", "strategy", b.id)
+			return
+		}
+	}
 	stamp := time.Now().In(a.loc).Format("20060102_150405")
 	paperRoot := resolvePath(a.cfg.Daemon.PaperDir)
 	reviewsDir := resolvePath(a.cfg.Daemon.ReviewsDir)
@@ -221,7 +229,10 @@ func (a *App) tryAutoReset(reason string) {
 		_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
 		_ = b.store.AppendEquity(b.engine.Account().Snapshot())
 	}
-	a.clearDayPnL()
+	// Preserve today’s trading losses through a paper balance reset.
+	for _, b := range a.books {
+		clear(b.entryFees)
+	}
 	a.clearAllOpenScores()
 	if a.pool != nil {
 		a.pool.ResetPeak()

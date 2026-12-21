@@ -78,9 +78,9 @@ type book struct {
 	// Marks still update every book engine for equity/marking; only signal generation is filtered.
 	tradeSymbols map[exchange.Symbol]struct{}
 
-	// invert: flip open side + use mirrored TP/SL thresholds below.
+	// invert changes the open side. Exit mirroring is configured independently.
 	invert bool
-	// Per-book exit thresholds (mirrored when invert; else inherit paper globals).
+	// Effective per-book exit thresholds.
 	takeProfitBPS float64
 	stopLossBPS   float64
 	takeProfit    float64 // optional abs USDT TP (0 off)
@@ -91,6 +91,7 @@ type book struct {
 	dayKey      string // YYYY-MM-DD in daemon loc
 	dayRealized decimal.Decimal
 	dayPaused   bool
+	entryFees   map[exchange.Symbol]decimal.Decimal // guarded by tradeMu
 }
 
 func (b *book) acceptsSymbol(sym exchange.Symbol) bool {
@@ -103,9 +104,9 @@ func (b *book) acceptsSymbol(sym exchange.Symbol) bool {
 
 // App is the single in-process runtime: market feed + strategies + paper + review scheduler.
 type App struct {
-	opts   Options
-	log    *slog.Logger
-	cfg    config.Root
+	opts    Options
+	log     *slog.Logger
+	cfg     config.Root
 	feed    *binance.Feed
 	cfdFeed *gate.CFDFeed // DIAUSDT (Dow) marks via Gate public CFD ticker
 	cache   *market.Cache
@@ -115,19 +116,19 @@ type App struct {
 	loc     *time.Location
 
 	// Execution mode (paper default). Live uses shared TradingVenue(s) + per-book mirror.
-	execMode    broker.Mode
-	execVenue   string // exchange.venues joined: binance | binance,gate
-	execReason  string
-	execWarn    string
-	liveVenues  map[string]exchange.TradingVenue
-	keySource   string
-	keyMasked   string
+	execMode   broker.Mode
+	execVenue  string // exchange.venues joined: binance | binance,gate
+	execReason string
+	execWarn   string
+	liveVenues map[string]exchange.TradingVenue
+	keySource  string
+	keyMasked  string
 
 	// Open-move gate (USDT); 0 disables. Smoke forces 0. Strategy YAML may override per book.
 	minOpenMove float64
 	// Assumed edge (bps) used as poly_news move proxy when Signal.MoveKnown is false.
 	minEdgeBPS float64
-	// Exit management (paper): primary bps; optional abs USDT; min hold blocks all before age.
+	// Exit management uses projected net amounts and optional early protective stops.
 	takeProfitBPS   float64
 	stopLossBPS     float64
 	takeProfit      float64 // optional abs USDT TP (0 off)
@@ -140,7 +141,7 @@ type App struct {
 	tickCount  atomic.Int64
 	orderCount atomic.Int64
 
-	signals *loop.Refresher
+	signals  *loop.Refresher
 	sigStore *store.Store
 
 	fundingCli *binance.FundingClient
@@ -152,7 +153,9 @@ type App struct {
 
 	// Central regime classifier (trend_up/trend_down/ranging) + strategy allowlists.
 	// Crypto primary (BTC) may blend news/poly. US-index opens use usGEX instead.
-	regime *strategy.RegimeEngine
+	regime       *strategy.RegimeEngine
+	otherRegimes map[exchange.Symbol]*strategy.RegimeEngine
+	observations signalMonitor
 	// usGEX: dealer-gamma US regime (SPY/QQQ). usPrice: news-free SPY structure fallback.
 	usGEX   *gex.USGate
 	usPrice *strategy.RegimeEngine
@@ -163,6 +166,7 @@ type App struct {
 
 	// tradeMu serializes opens/closes against paper auto-reset archive/reload.
 	tradeMu   sync.Mutex
+	archiveMu sync.RWMutex
 	autoReset autoResetState
 
 	// Per-strategy running scores from closed-trade PnL (persisted under paper dir).
@@ -232,7 +236,7 @@ func New(opts Options) (*App, error) {
 
 	// Smoke forces tiny open/close paths; temporarily disable economic gates so -smoke still works.
 	minClose := decimal.NewFromFloat(cfg.Paper.CloseAbsPnLFloor())
-	minOpenTarget := decimal.NewFromFloat(cfg.Paper.OpenTargetPnL())
+
 	minEdge := decimal.NewFromFloat(cfg.Paper.EdgeBPS())
 	minOpenMove := cfg.Paper.OpenMoveFloor()
 	minHold := cfg.Paper.MinHoldDuration()
@@ -242,7 +246,7 @@ func New(opts Options) (*App, error) {
 	takeProfitAbs := decimal.NewFromFloat(cfg.Paper.TakeProfitFloor())
 	if opts.SmokeAutoTrade {
 		minClose = decimal.Zero
-		minOpenTarget = decimal.Zero
+
 		minOpenMove = 0
 		minHold = 0
 		stopLossBPS = decimal.Zero
@@ -287,7 +291,7 @@ func New(opts Options) (*App, error) {
 		bookTPBPS := sc.TakeProfitBPSFloor(cfg.Paper)
 		bookSLAbs := cfg.Paper.StopLossFloor()
 		bookTPAbs := cfg.Paper.TakeProfitFloor()
-		if invert {
+		if sc.MirrorExitsEnabled(cfg.Execution) {
 			bookSLBPS, bookTPBPS = config.MirrorExitThresholds(bookSLBPS, bookTPBPS)
 			bookSLAbs, bookTPAbs = config.MirrorExitThresholds(bookSLAbs, bookTPAbs)
 		}
@@ -295,7 +299,7 @@ func New(opts Options) (*App, error) {
 		engTPBPS := takeProfitBPS
 		engSLAbs := stopLossAbs
 		engTPAbs := takeProfitAbs
-		if invert && !opts.SmokeAutoTrade {
+		if !opts.SmokeAutoTrade {
 			engSLBPS = decimal.NewFromFloat(bookSLBPS)
 			engTPBPS = decimal.NewFromFloat(bookTPBPS)
 			engSLAbs = decimal.NewFromFloat(bookSLAbs)
@@ -318,7 +322,8 @@ func New(opts Options) (*App, error) {
 			TakeProfitBPS:        engTPBPS,
 			TakeProfitAbsPnLUSDT: engTPAbs,
 			MinHold:              minHold,
-			MinOpenTargetPnLUSDT: minOpenTarget,
+			StopBypassMinHold:    cfg.Risk.StopBypassMinHold,
+			MinOpenTargetPnLUSDT: decimal.Zero, // daemon owns sizing, never inflate after caps
 			MinEdgeBPS:           minEdge,
 			Log:                  log,
 		})
@@ -393,7 +398,7 @@ func New(opts Options) (*App, error) {
 			"strategy", id,
 			"symbol_set", sc.SymbolSet,
 			"symbols", strings.Join(tradeSyms, ","),
-			"venues_allow", venueAllowStr,
+			"venues_allow", venueAllowStr, "observe_only", sc.ObserveOnlySymbols, "confirm_breakout", sc.ConfirmBreakout,
 		)
 		if invert {
 			log.Info("strategy invert_signals on",
@@ -440,7 +445,7 @@ func New(opts Options) (*App, error) {
 		tg:              notify.New(cfg.Telegram, log),
 		scores:          scores,
 		openAt:          make(map[string]time.Time),
-		openScores: make(map[string]openScoreRecord),
+		openScores:      make(map[string]openScoreRecord),
 	}
 	app.dirScore = CompositeScoreProvider{
 		Base: SimpleScoreProvider{Gate: cfg.Execution.DirectionGate},
@@ -454,6 +459,11 @@ func New(opts Options) (*App, error) {
 		app.stopLoss = 0
 		app.minHold = 0
 		app.fundingPauseAbs = 0
+	}
+	if !opts.SmokeAutoTrade {
+		if err := app.restoreDay(paperRoot); err != nil {
+			return nil, err
+		}
 	}
 	app.initSignals()
 	app.initCharts()
@@ -538,6 +548,7 @@ func (a *App) initSignals() {
 		})
 	}
 	stCfg := steering.DefaultConfig()
+	stCfg.PolyObserveOnly = sc.Steering.PolyObserveOnly
 	if sc.Steering.MinNewsAbsScore != 0 {
 		stCfg.MinNewsAbsScore = sc.Steering.MinNewsAbsScore
 	}
@@ -708,9 +719,16 @@ func (a *App) Run(ctx context.Context) error {
 		return fmt.Errorf("daemon: no symbols configured")
 	}
 	binanceSyms, gateCFDSyms := gate.PartitionMarketSymbols(symbols)
+	if !a.opts.SmokeAutoTrade && !a.opts.SmokeSchedule && !a.opts.SmokeSignals && !a.opts.SmokeChart {
+		if _, updated, err := a.quotes.ReadSnapshot(); err == nil && !updated.IsZero() && time.Since(updated) > 2*time.Minute {
+			a.log.Warn("startup quote gap", "last_snapshot", updated, "gap", time.Since(updated))
+		}
+		a.backfillReviews(ctx)
+	}
 
 	fmt.Printf("ai-trade daemon %s\n", config.Version)
 	a.printExecutionBanner()
+	a.log.Info("paper protection", "max_book_dd_pct", a.cfg.Risk.MaxBookDrawdownPct, "max_symbol_notional", a.cfg.Risk.MaxSymbolNotionalUSDT, "max_mark_age_sec", a.cfg.Risk.MaxMarkAgeSec, "stop_bypass_min_hold", a.cfg.Risk.StopBypassMinHold, "poly_observe_only", a.cfg.Signals.Steering.PolyObserveOnly)
 	a.printTelegramBanner()
 	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
 		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
@@ -808,6 +826,12 @@ func (a *App) Run(ctx context.Context) error {
 	go func() {
 		defer wg.Done()
 		a.consumeTicks(ctx, ticks)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		a.monitorLoop(ctx)
 	}()
 
 	persistEvery := time.Duration(a.cfg.Daemon.PersistQuotesEverySec) * time.Second
@@ -928,7 +952,7 @@ func (a *App) Run(ctx context.Context) error {
 	}()
 
 	if a.opts.SmokeAutoTrade {
-		if err := a.runSmokeAutoTrade(ctx, symbols[0]); err != nil {
+		if err := a.runSmokeAutoTrade(ctx, symbols); err != nil {
 			return err
 		}
 		fmt.Println("smoke OK")
@@ -992,14 +1016,16 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 			if !ok {
 				return
 			}
-			a.cache.UpdateMark(m)
-			if d, err := decimal.NewFromString(m.Price); err == nil {
+			if d, err := decimal.NewFromString(m.Price); err == nil && d.IsPositive() {
+				a.tradeMu.Lock()
+				a.cache.UpdateMark(m)
 				for _, b := range a.books {
 					b.engine.UpdateMark(m.Symbol, d)
 				}
+				a.tradeMu.Unlock()
 				px := d.InexactFloat64()
 				if a.regime != nil {
-					a.regime.ObserveMark(m.Symbol, px)
+					a.regimeFor(m.Symbol).ObserveMark(m.Symbol, px)
 				}
 				if a.usPrice != nil && isUSIndexTradeSymbol(m.Symbol) {
 					a.usPrice.ObserveMark(m.Symbol, px)
@@ -1094,9 +1120,13 @@ func (a *App) persistLoop(ctx context.Context, every time.Duration) {
 			if err := a.quotes.WriteSnapshot(a.cache.Snapshot()); err != nil {
 				a.log.Warn("persist quotes", "err", err)
 			}
+			a.archiveMu.RLock()
 			for _, b := range a.books {
-				_ = b.store.WriteLatestEquity(b.engine.Account().Snapshot())
+				if err := b.store.WriteLatestEquity(b.engine.Account().Snapshot()); err != nil {
+					a.log.Warn("persist equity", "strategy", b.id, "err", err)
+				}
 			}
+			a.archiveMu.RUnlock()
 		}
 	}
 }
@@ -1112,6 +1142,13 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 			continue
 		}
 		sig = a.maybeInvertSignal(b, sig)
+		if !sig.ReduceOnly && !a.opts.SmokeAutoTrade {
+			a.trackSignal(b, sig)
+			if observeOnly(b, sig.Symbol) {
+				a.log.Info("observe only", "strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "reason", sig.Reason)
+				continue
+			}
+		}
 		if !sig.ForceClose {
 			sig = a.steerSignal(b.id, sig)
 		}
@@ -1141,7 +1178,7 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 			if a.dailyLossPaused(b) {
 				a.log.Info("skip open: max daily loss pause",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
-					"day_realized", b.dayRealized.StringFixed(4),
+					"day_realized", b.dayPnL().StringFixed(4),
 					"max_daily_loss_usdt", fmt.Sprintf("%.2f", b.cfg.MaxDailyLossFloor(a.cfg.Paper)))
 				continue
 			}
@@ -1186,7 +1223,7 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 	if b != nil {
 		thresh = b.cfg.OpenMoveFloor(a.cfg.Paper)
 	}
-	if thresh <= 0 {
+	if thresh <= 0 && b.cfg.MaxNotionalFloor(a.cfg.Paper) <= 0 && sig.RiskScale == 0 {
 		return sig, false
 	}
 
@@ -1205,8 +1242,8 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 
 	frac, fracOK := strategy.ResolveMoveFrac(sig, a.minEdgeBPS)
 	if !fracOK {
-		// No move metric and no edge proxy — allow at default qty (same as EvaluateOpenMoveGate).
-		return sig, false
+		thresh = 0
+		frac = 0
 	}
 
 	lev := sig.Leverage
@@ -1227,8 +1264,11 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 
 	avail := b.engine.Account().AvailableMargin()
 	maxNotional := b.cfg.MaxNotionalFloor(a.cfg.Paper)
+	if sig.NotionalScale > 0 && sig.NotionalScale < 1 {
+		maxNotional *= sig.NotionalScale
+	}
 	volMult := 1.0
-	if m, ok := a.volScaleNotionalMult(b.id); ok && m > 0 && m < 1 {
+	if m, ok := a.volScaleNotionalMult(b.id, sig.Symbol); ok && m > 0 && m < 1 {
 		volMult = m
 		maxNotional *= volMult
 	}
@@ -1239,7 +1279,11 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 		decimal.NewFromFloat(maxNotional),
 	)
 
+	if !plan.Skip && sig.RiskScale > 0 && sig.RiskScale < 1 {
+		plan.ApplyDiscount(decimal.NewFromFloat(sig.RiskScale))
+	}
 	a.log.Info("open size plan",
+		"risk_scale", sig.RiskScale,
 		"strategy", b.id,
 		"symbol", sig.Symbol,
 		"side", sig.Side,
@@ -1257,7 +1301,7 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 	)
 
 	if plan.Skip {
-		a.log.Info("skip open: move below min_open_move_usdt even at full margin",
+		a.log.Info("skip open: move below threshold after risk limits",
 			"strategy", b.id,
 			"symbol", sig.Symbol,
 			"side", sig.Side,
@@ -1420,9 +1464,21 @@ func (a *App) steerSignal(id string, sig strategy.Signal) strategy.Signal {
 		sig.Reason = sig.Reason + " [steering weight=0]"
 		return sig
 	}
-	if scale != 1 && sig.Qty != "" {
+	// Priors constrain the sizing ceiling. Risk discounts apply to final qty.
+	if !sig.ReduceOnly {
+		sig.NotionalScale = w
+		sig.RiskScale = min(mult, 1)
+		if againstNote != "" {
+			sig.RiskScale = min(sig.RiskScale, scale)
+		}
+	}
+	if (scale != 1 || (sig.RiskScale > 0 && sig.RiskScale < 1)) && sig.Qty != "" {
 		if q, err := decimal.NewFromString(sig.Qty); err == nil {
-			sig.Qty = q.Mul(decimal.NewFromFloat(scale)).String()
+			seedScale := scale
+			if sig.RiskScale > 0 {
+				seedScale /= sig.RiskScale
+			}
+			sig.Qty = q.Mul(decimal.NewFromFloat(seedScale)).String()
 			sig.Reason = fmt.Sprintf("%s [steer x%.2f bias=%s%s]", sig.Reason, scale, dec.Bias, againstNote)
 		}
 	}
@@ -1494,6 +1550,12 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		return nil
 	}
 
+	if !a.opts.SmokeAutoTrade {
+		if why := a.openRiskBlock(b, sig); why != "" {
+			a.log.Info("skip open: risk", "strategy", b.id, "symbol", sym, "reason", why)
+			return nil
+		}
+	}
 	var openRec openScoreRecord
 	if a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
 		dirDec := a.evaluateDirectionGate(b, sig)
@@ -1549,6 +1611,13 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 	}
 	a.orderCount.Add(1)
 	a.logTrade(b.id, ack, sig.Reason)
+	if fee, err := decimal.NewFromString(ack.Fee); err == nil {
+		a.noteDayRealized(b, fee.Neg())
+		if b.entryFees == nil {
+			b.entryFees = make(map[exchange.Symbol]decimal.Decimal)
+		}
+		b.entryFees[sym] = fee
+	}
 	if openRec.Score > 0 {
 		a.rememberOpenScore(b.id, sym, openRec)
 		a.log.Info("direction_gate open score recorded",
@@ -1570,8 +1639,14 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 	if err != nil {
 		return
 	}
-	a.noteStrategyScore(b.id, pnl)
 	a.noteDayRealized(b, pnl)
+	if ack.Message == "close" {
+		if fee, ok := b.entryFees[sym]; ok {
+			pnl = pnl.Sub(fee)
+			delete(b.entryFees, sym)
+		}
+	}
+	a.noteStrategyScore(b.id, pnl)
 	if !pnl.IsNegative() {
 		return
 	}
@@ -1664,26 +1739,14 @@ func (a *App) dailyLossPaused(b *book) bool {
 	return b.dayPaused
 }
 
-// clearDayPnL resets day loss tracking (called after paper auto-reset).
-func (a *App) clearDayPnL() {
-	if a == nil {
-		return
-	}
-	for _, b := range a.books {
-		if b == nil {
-			continue
-		}
-		b.dayMu.Lock()
-		b.dayKey = ""
-		b.dayRealized = decimal.Zero
-		b.dayPaused = false
-		b.dayMu.Unlock()
-	}
+func (b *book) dayPnL() decimal.Decimal {
+	b.dayMu.Lock()
+	defer b.dayMu.Unlock()
+	return b.dayRealized
 }
 
-// maybeManageExits force-closes when unrealized hits TP/stop in bps (primary) or abs USDT (optional).
-// Respects min_hold: no closes (including stop) before min_hold elapses.
-// Per-book thresholds apply (invert strategies already mirrored at book build).
+// maybeManageExits compares net PnL after fees and slippage. Paper rechecks
+// the stop under the engine lock before allowing early liquidation.
 func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 	now := time.Now()
 	if a.opts.Clock != nil {
@@ -1701,34 +1764,32 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		if !ok {
 			continue
 		}
-		if a.minHold > 0 {
-			opened := pos.OpenedAt
-			if opened.IsZero() {
-				opened = pos.UpdatedAt
-			}
-			if now.Sub(opened) < a.minHold {
-				continue
-			}
-		}
-		unreal := pos.UnrealizedPnL
+		unreal := b.engine.Fees().ProjectedNet(pos, pos.Qty)
 		pnlBPS := paper.PnLBPS(pos.EntryPrice, pos.Qty, unreal)
 		wantClose := false
 		reason := ""
 		switch {
 		case tpBPS > 0 && pnlBPS.GreaterThanOrEqual(decimal.NewFromFloat(tpBPS)):
 			wantClose = true
-			reason = fmt.Sprintf("take_profit_bps unrealized_bps=%s >= %.1f", pnlBPS.StringFixed(2), tpBPS)
+			reason = fmt.Sprintf("take_profit_bps projected_net_bps=%s >= %.1f", pnlBPS.StringFixed(2), tpBPS)
 		case slBPS > 0 && pnlBPS.LessThanOrEqual(decimal.NewFromFloat(-slBPS)):
 			wantClose = true
-			reason = fmt.Sprintf("stop_loss_bps unrealized_bps=%s <= -%.1f", pnlBPS.StringFixed(2), slBPS)
+			reason = fmt.Sprintf("stop_loss_bps projected_net_bps=%s <= -%.1f", pnlBPS.StringFixed(2), slBPS)
 		case tpAbs > 0 && unreal.GreaterThanOrEqual(decimal.NewFromFloat(tpAbs)):
 			wantClose = true
-			reason = fmt.Sprintf("take_profit_abs unrealized=%s >= %.2f", unreal.StringFixed(4), tpAbs)
+			reason = fmt.Sprintf("take_profit_abs projected_net=%s >= %.2f", unreal.StringFixed(4), tpAbs)
 		case slAbs > 0 && unreal.IsNegative() && unreal.Abs().GreaterThanOrEqual(decimal.NewFromFloat(slAbs)):
 			wantClose = true
-			reason = fmt.Sprintf("stop_loss_abs unrealized=%s abs>=%.2f", unreal.StringFixed(4), slAbs)
+			reason = fmt.Sprintf("stop_loss_abs projected_net=%s abs>=%.2f", unreal.StringFixed(4), slAbs)
 		}
 		if !wantClose {
+			continue
+		}
+		opened := pos.OpenedAt
+		if opened.IsZero() {
+			opened = pos.UpdatedAt
+		}
+		if now.Sub(opened) < a.minHold && !(a.cfg.Risk.StopBypassMinHold && unreal.IsNegative()) {
 			continue
 		}
 		closeSide := exchange.SideSell
@@ -1736,6 +1797,11 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 			closeSide = exchange.SideBuy
 		}
 		a.tradeMu.Lock()
+		current, exists := b.engine.Account().Position(sym)
+		if !exists || !current.OpenedAt.Equal(pos.OpenedAt) || current.Side != pos.Side {
+			a.tradeMu.Unlock()
+			continue
+		}
 		ack, err := b.router.Place(ctx, exchange.OrderRequest{
 			Symbol:     sym,
 			Side:       closeSide,
@@ -1744,8 +1810,8 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 			ReduceOnly: true,
 			ClientID:   b.id + "-exit",
 		})
-		a.tradeMu.Unlock()
 		if err != nil {
+			a.tradeMu.Unlock()
 			var hold *paper.SkipMinHoldError
 			if errors.As(err, &hold) {
 				continue
@@ -1760,6 +1826,7 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		a.orderCount.Add(1)
 		a.logTrade(b.id, ack, reason)
 		a.notifyLossIfAny(b, sym, ack)
+		a.tradeMu.Unlock()
 	}
 }
 
@@ -2039,6 +2106,9 @@ func (a *App) generateReview(ctx context.Context, day time.Time) error {
 		notes = "strategies=[" + strings.Join(parts, ", ") + "] short-horizon paper HFT (WS mark/aggTrade/1m)"
 	}
 	paperDir := resolvePath(a.cfg.Daemon.PaperDir)
+	// Serialize archive rotation without blocking mark updates during report generation.
+	a.archiveMu.RLock()
+	defer a.archiveMu.RUnlock()
 	res, err := review.Generate(review.Options{
 		PaperDir:               paperDir,
 		OutDir:                 outDir,
@@ -2085,29 +2155,38 @@ func (a *App) printStrategyScores(contextLabel string) {
 }
 
 // runSmokeAutoTrade waits for a live mark, then forces one paper open per strategy book.
-func (a *App) runSmokeAutoTrade(ctx context.Context, sym exchange.Symbol) error {
-	a.log.Info("smoke: waiting for live mark", "symbol", sym)
-	deadline := time.NewTimer(45 * time.Second)
-	defer deadline.Stop()
+func (a *App) runSmokeAutoTrade(ctx context.Context, symbols []exchange.Symbol) error {
+	if a.execMode != broker.ModePaper {
+		return fmt.Errorf("smoke requires PAPER mode")
+	}
+	wait, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	var markPrice string
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-deadline.C:
-			return fmt.Errorf("smoke: timeout waiting for mark on %s", sym)
-		case <-tick.C:
-			if m, ok := a.cache.Mark(sym); ok && m.Price != "" {
-				markPrice = m.Price
-				a.log.Info("smoke: got mark", "symbol", m.Symbol, "price", m.Price)
-				goto haveMark
+	for _, b := range a.books {
+		// A Gate-only book cannot smoke-test a Binance-only crypto pair.
+		var sym exchange.Symbol
+		for _, s := range symbols {
+			if b.acceptsSymbol(s) && !observeOnly(b, s) && len(broker.ResolveTargets(strings.Split(a.execVenue, ","), b.cfg.VenueAllowlist(), s)) > 0 {
+				sym = s
+				break
 			}
 		}
-	}
-haveMark:
-	for _, b := range a.books {
+		if sym == "" {
+			return fmt.Errorf("smoke %s: no eligible symbol", b.id)
+		}
+		var markPrice string
+		for markPrice == "" {
+			select {
+			case <-wait.Done():
+				return fmt.Errorf("smoke %s: waiting for %s mark: %w", b.id, sym, wait.Err())
+			case <-tick.C:
+				if px, ok := a.freshMark(sym, a.nowLocal()); ok {
+					markPrice = px.String()
+				}
+			}
+		}
+		before := a.orderCount.Load()
 		if err := a.smokeBook(ctx, b, sym, markPrice); err != nil {
 			return fmt.Errorf("smoke %s: %w", b.id, err)
 		}
@@ -2115,9 +2194,9 @@ haveMark:
 		if err := a.smokeCloseIfOpen(ctx, b, sym); err != nil {
 			return fmt.Errorf("smoke close %s: %w", b.id, err)
 		}
-	}
-	if a.orderCount.Load() < 1 {
-		return fmt.Errorf("smoke: no paper order placed")
+		if a.orderCount.Load() != before+2 || len(b.engine.Account().Snapshot().Positions) != 0 {
+			return fmt.Errorf("smoke %s: expected one complete paper trade", b.id)
+		}
 	}
 	a.log.Info("smoke multi-strategy done",
 		"orders", a.orderCount.Load(),

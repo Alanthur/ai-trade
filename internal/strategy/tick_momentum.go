@@ -12,14 +12,14 @@ import (
 
 // TickMomentumConfig parameterizes short-window aggTrade momentum bursts.
 type TickMomentumConfig struct {
-	Qty         string
-	Leverage    int
-	TickWindow  int     // number of recent ticks to compare first→last
-	MomentumBPS float64 // absolute move threshold in basis points
-	CooldownSec  int     // min seconds between fires per symbol; 0→default 60; <0 disables
+	Qty             string
+	Leverage        int
+	TickWindow      int     // number of recent ticks to compare first→last
+	MomentumBPS     float64 // absolute move threshold in basis points
+	CooldownSec     int     // min seconds between fires per symbol; 0→default 60; <0 disables
 	LossCooldownSec int
 	// Regime: momentum prefers trend; disabled in chop.
-	Regime RegimeConfig
+	Regime            RegimeConfig
 	DisableRegimeGate bool
 }
 
@@ -128,6 +128,13 @@ func (s *TickMomentum) OnTick(_ context.Context, t exchange.Tick) ([]Signal, err
 	if now.IsZero() {
 		now = time.Now()
 	}
+	// Keep the rolling window fresh while entries are cooling down.
+	hist := append(s.prices[t.Symbol], px)
+	w := s.cfg.TickWindow
+	if len(hist) > w*3 {
+		hist = hist[len(hist)-w*3:]
+	}
+	s.prices[t.Symbol] = hist
 	if until, ok := s.coolUntil[t.Symbol]; ok && now.Before(until) {
 		return nil, nil
 	}
@@ -137,12 +144,6 @@ func (s *TickMomentum) OnTick(_ context.Context, t exchange.Tick) ([]Signal, err
 		}
 	}
 
-	hist := append(s.prices[t.Symbol], px)
-	w := s.cfg.TickWindow
-	if len(hist) > w*3 {
-		hist = hist[len(hist)-w*3:]
-	}
-	s.prices[t.Symbol] = hist
 	if len(hist) < w {
 		return nil, nil
 	}

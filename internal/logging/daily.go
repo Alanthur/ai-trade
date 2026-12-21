@@ -14,7 +14,7 @@ const (
 	// DefaultPrefix is the filename stem: aitrade-YYYY-MM-DD.log
 	DefaultPrefix = "aitrade"
 	// DefaultRetainDays keeps today and the previous N-1 calendar days.
-	DefaultRetainDays = 3
+	DefaultRetainDays = 21
 )
 
 // DailyWriter writes to one file per calendar day and deletes older siblings.

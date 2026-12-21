@@ -86,3 +86,19 @@ func TestEvaluateConflictDampens(t *testing.T) {
 		}
 	}
 }
+
+func TestObserveOnlyOdds(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.PolyObserveOnly = true
+	p := Policy{Cfg: cfg}
+	markets := []polymarket.Market{{Title: "Bitcoin dip to 40000?", YesPrice: .02}, {Title: "Bitcoin reach 250000?", YesPrice: .01}}
+	d := p.Evaluate(nil, markets)
+	if d.Bias != BiasNeutral || d.PolyTag != news.Neutral || d.PolyObservedTag != news.Bearish || d.PolyYesAvg >= .03 || d.SizeMultiplier != 1 || d.Enabled["poly_news"] {
+		t.Fatalf("unexpected odds policy: %+v", d)
+	}
+	items := []news.Item{{Score: .5, Sentiment: news.Bullish}}
+	with, without := p.Evaluate(items, markets), p.Evaluate(items, nil)
+	if with.Bias != BiasLong || with.Conflict || with.SizeMultiplier != without.SizeMultiplier {
+		t.Fatal("observed odds affected news")
+	}
+}

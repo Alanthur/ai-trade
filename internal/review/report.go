@@ -14,11 +14,11 @@ import (
 
 // Report is the daily review artifact (JSON + Markdown siblings).
 type Report struct {
-	GeneratedAt time.Time          `json:"generated_at"`
-	SourceDir   string             `json:"source_dir"`
+	GeneratedAt time.Time            `json:"generated_at"`
+	SourceDir   string               `json:"source_dir"`
 	Metrics     summary.DailyMetrics `json:"metrics"`
-	Fills       []paper.Fill       `json:"fills"`
-	ReplayNotes string             `json:"replay_notes,omitempty"`
+	Fills       []paper.Fill         `json:"fills"`
+	ReplayNotes string               `json:"replay_notes,omitempty"`
 	// StrategyParameterNotes is a Phase-1 placeholder for future adaptive-strategy /
 	// parameter-search notes. Writers may leave it empty; the Markdown section always appears.
 	StrategyParameterNotes string `json:"strategy_parameter_notes,omitempty"`
@@ -76,15 +76,24 @@ func Generate(opts Options) (Result, error) {
 		opts.Date = time.Now().In(opts.Loc)
 	}
 
-	fills, err := paper.LoadAllFills(opts.PaperDir)
+	start, end := summary.DayWindow(opts.Date, opts.Loc)
+	roots, err := paper.WindowRoots(opts.PaperDir, start, end)
 	if err != nil {
 		return Result{}, err
 	}
-	equity, err := paper.LoadAllEquityRecords(opts.PaperDir)
+	fills, err := paper.LoadFillsForWindow(opts.PaperDir, start, end)
 	if err != nil {
 		return Result{}, err
 	}
-	books, err := paper.LoadAllLatestEquity(opts.PaperDir)
+	var equity []paper.EquityRecord
+	for _, root := range roots {
+		rows, err := paper.LoadAllEquityRecords(root)
+		if err != nil {
+			return Result{}, err
+		}
+		equity = append(equity, rows...)
+	}
+	books, err := paper.LoadAllLatestEquity(roots[len(roots)-1])
 	if err != nil {
 		return Result{}, err
 	}
@@ -94,7 +103,6 @@ func Generate(opts Options) (Result, error) {
 		latestPtr = &snap
 	}
 
-	start, end := summary.DayWindow(opts.Date, opts.Loc)
 	dayFills := filterFills(fills, start, end)
 
 	metrics := summary.Compute(summary.Input{
@@ -198,7 +206,9 @@ func writeMarkdown(path string, rep Report) error {
 	fmt.Fprintf(&b, "| 已平/减仓笔数 | %d |\n", m.ClosedTradeCount)
 	fmt.Fprintf(&b, "| 胜 / 负 / 平 | %d / %d / %d |\n", m.WinCount, m.LossCount, m.BreakevenCount)
 	fmt.Fprintf(&b, "| 胜率 | %s |\n", m.WinRate)
-	fmt.Fprintf(&b, "| 已实现 PnL (USDT) | %s |\n", m.RealizedPnL)
+	fmt.Fprintf(&b, "| 平仓净盈亏 (USDT) | %s |\n", m.NetClosedPnL)
+	fmt.Fprintf(&b, "| 交易余额变化 (USDT) | %s |\n", m.TradingBalanceDelta)
+	fmt.Fprintf(&b, "| 平仓记录合计（未扣开仓费） | %s |\n", m.RealizedPnL)
 	fmt.Fprintf(&b, "| 手续费合计 | %s |\n", m.TotalFees)
 	fmt.Fprintf(&b, "| 滑点成本合计 | %s |\n", m.TotalSlippage)
 	fmt.Fprintf(&b, "| 日内最大回撤 %%（池） | %s |\n", m.MaxDrawdownPct)
@@ -216,22 +226,22 @@ func writeMarkdown(path string, rep Report) error {
 
 	if len(m.ByStrategy) > 0 {
 		b.WriteString("## 按策略（同日对比）\n\n")
-		b.WriteString("| 策略 | 成交 | 平/减 | 胜/负 | 胜率 | 已实现 PnL | 手续费 |\n")
+		b.WriteString("| 策略 | 成交 | 平/减 | 胜/负 | 胜率 | 平仓净盈亏 | 手续费 |\n")
 		b.WriteString("|------|------|-------|-------|------|------------|--------|\n")
 		for _, s := range m.ByStrategy {
 			fmt.Fprintf(&b, "| %s | %d | %d | %d/%d | %s | %s | %s |\n",
-				s.StrategyID, s.FillCount, s.ClosedTrades, s.Wins, s.Losses, s.WinRate, s.RealizedPnL, s.Fees)
+				s.StrategyID, s.FillCount, s.ClosedTrades, s.Wins, s.Losses, s.WinRate, s.NetClosedPnL, s.Fees)
 		}
 		b.WriteString("\n")
 	}
 
 	if len(m.BySymbol) > 0 {
 		b.WriteString("## 按品种\n\n")
-		b.WriteString("| 品种 | 成交 | 平/减 | 胜 | 已实现 PnL | 手续费 |\n")
+		b.WriteString("| 品种 | 成交 | 平/减 | 胜 | 平仓净盈亏 | 手续费 |\n")
 		b.WriteString("|------|------|-------|----|------------|--------|\n")
 		for _, s := range m.BySymbol {
 			fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s |\n",
-				s.Symbol, s.FillCount, s.ClosedTrades, s.Wins, s.RealizedPnL, s.Fees)
+				s.Symbol, s.FillCount, s.ClosedTrades, s.Wins, s.NetClosedPnL, s.Fees)
 		}
 		b.WriteString("\n")
 	}
