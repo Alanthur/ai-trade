@@ -143,10 +143,14 @@ func (a *App) metaLabelBlocks(b *book, sig strategy.Signal, rvPct float64, rvOK 
 	// Fee-aware edge: strength (bps) must clear round-trip cost + cushion.
 	rtCost := a.roundTripCostBPS()
 	edge := signalStrengthBPS(a.buildScoreContext(b, sig, 0, 0))
-	need := rtCost + ml.MinEdgeOverCostBPS
+	cushion := ml.MinEdgeOverCostBPS
+	if b.cfg.MinEdgeOverCostBPS != nil {
+		cushion = *b.cfg.MinEdgeOverCostBPS
+	}
+	need := rtCost + cushion
 	if edge+1e-9 < need {
 		return true, fmt.Sprintf("meta_label_edge edge=%.2fbps < need=%.2f (rt=%.2f+cushion=%.2f)",
-			edge, need, rtCost, ml.MinEdgeOverCostBPS)
+			edge, need, rtCost, cushion)
 	}
 	if ml.RequireAlign() {
 		ok, reg := a.regimeAllowsOpen(b.id, false, sig.Symbol)

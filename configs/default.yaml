@@ -225,6 +225,8 @@ risk:
   max_drawdown_pct: 20
   warn_drawdown_pct: 12
   max_book_drawdown_pct: 20      # freeze new opens for this book until recovery or reset
+  max_consecutive_losses: 3      # net losing round trips per strategy, across symbols and midnight
+  loss_pause_hours: 24           # new opens only, restored from fill history
   max_symbol_notional_usdt: 3000 # same-direction exposure across strategy books
   max_mark_age_sec: 30           # refuse new exposure on stale marks
   stop_bypass_min_hold: true     # only protective stops may exit early
@@ -405,7 +407,7 @@ research:
   # #6 Rule-based meta-label (fee-aware edge / regime align / RV bounds). No XGB.
   meta_label:
     enabled: true
-    min_edge_over_cost_bps: 8  # paper experiment, 16 bps round trip + 8 bps minimum cushion
+    min_edge_over_cost_bps: 12  # signal move proxy must clear 16 bps round trip + 12 bps
     require_regime_align: true
     max_rv_percentile: 0.95
     min_rv_percentile: 0
@@ -430,6 +432,7 @@ strategies:
     fast_period: 8
     slow_period: 34
   - name: tick_momentum
+    observe_only_symbols: [BTCUSDT, ETHUSDT] # compare both directions without opening paper positions
     # 11/27 P0: drop US indices (QQQ/SPY/DIA SL spray in 11-23..26 ledger).
     symbol_set: crypto
     venues: [binance, gate]
@@ -575,6 +578,7 @@ strategies:
     cooldown_sec: 120
     loss_cooldown_sec: 240
   - name: supertrend
+    min_edge_over_cost_bps: 8  # keep previous entry rule for comparison
     enabled: true
     symbol_set: all
     venues: [binance, gate]

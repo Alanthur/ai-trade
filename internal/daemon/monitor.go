@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ai-trade/internal/exchange"
@@ -13,6 +15,46 @@ import (
 	"ai-trade/internal/strategy"
 	"ai-trade/internal/summary"
 )
+
+// Each entry attempt gets one final outcome. Keep zero-signal books visible
+// alongside their input counts; only fixed reason codes belong in this map.
+type strategyActivity struct {
+	marks, bars, ticks, errors atomic.Uint64
+	mu                         sync.Mutex
+	outcomes                   map[string]int
+}
+
+func (s *strategyActivity) note(sig strategy.Signal, code string) {
+	if sig.ReduceOnly || sig.ForceClose {
+		return
+	}
+	if i := strings.IndexAny(code, " ="); i >= 0 {
+		code = code[:i]
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.outcomes == nil {
+		s.outcomes = make(map[string]int)
+	}
+	s.outcomes[code]++
+}
+
+func (a *App) logActivity(elapsed time.Duration) {
+	for _, b := range a.books {
+		s := &b.activity
+		s.mu.Lock()
+		outcomes := s.outcomes
+		s.outcomes = nil
+		s.mu.Unlock()
+		total := 0
+		for _, n := range outcomes {
+			total += n
+		}
+		a.log.Info("strategy activity", "strategy", b.id, "elapsed", elapsed,
+			"marks", s.marks.Swap(0), "closed_bars", s.bars.Swap(0), "ticks", s.ticks.Swap(0),
+			"errors", s.errors.Swap(0), "entry_signals", total, "opened", outcomes["opened"], "outcomes", outcomes)
+	}
+}
 
 type signalObservation struct {
 	at       time.Time
@@ -63,9 +105,10 @@ func (a *App) evaluateSignals(now time.Time) {
 				if p.side == exchange.SideSell {
 					bps = -bps
 				}
+				cost := a.roundTripCostBPS()
 				a.log.Info("signal outcome", "strategy", p.strategy, "symbol", p.symbol,
 					"side", p.side, "signal_at", p.at, "minutes", minutes, "gross_bps", bps,
-					"estimated_net_bps", bps-a.roundTripCostBPS())
+					"estimated_net_bps", bps-cost, "opposite_estimated_net_bps", -bps-cost)
 			}
 			p.next++
 		}
@@ -80,6 +123,8 @@ func (a *App) monitorLoop(ctx context.Context) {
 	t := time.NewTicker(10 * time.Second)
 	defer t.Stop()
 	last := a.nowLocal()
+	activityAt := last
+	activityInterval := time.Minute
 	for {
 		select {
 		case <-ctx.Done():
@@ -100,6 +145,10 @@ func (a *App) monitorLoop(ctx context.Context) {
 				"orders", a.orderCount.Load(), "stale", stale, "elapsed", now.Sub(last))
 			if len(stale) > 0 || now.Sub(last) > 2*time.Minute {
 				a.log.Warn("market data gap", "symbols", stale, "elapsed", now.Sub(last))
+			}
+			if now.Sub(activityAt) >= activityInterval {
+				a.logActivity(now.Sub(activityAt))
+				activityAt, activityInterval = now, 15*time.Minute
 			}
 			last = now
 		}

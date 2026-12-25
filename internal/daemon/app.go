@@ -92,6 +92,8 @@ type book struct {
 	dayRealized decimal.Decimal
 	dayPaused   bool
 	entryFees   map[exchange.Symbol]decimal.Decimal // guarded by tradeMu
+	streak      lossWindow                          // guarded by tradeMu, reconstructed from fills
+	activity    strategyActivity
 }
 
 func (b *book) acceptsSymbol(sym exchange.Symbol) bool {
@@ -730,6 +732,8 @@ func (a *App) Run(ctx context.Context) error {
 	a.printExecutionBanner()
 	a.log.Info("paper protection", "max_book_dd_pct", a.cfg.Risk.MaxBookDrawdownPct, "max_symbol_notional", a.cfg.Risk.MaxSymbolNotionalUSDT, "max_mark_age_sec", a.cfg.Risk.MaxMarkAgeSec, "stop_bypass_min_hold", a.cfg.Risk.StopBypassMinHold, "poly_observe_only", a.cfg.Signals.Steering.PolyObserveOnly)
 	a.printTelegramBanner()
+	a.log.Info("entry controls", "max_consecutive_losses", a.cfg.Risk.MaxConsecutiveLosses,
+		"loss_pause_hours", a.cfg.Risk.LossPauseHours, "edge_over_cost_bps", a.cfg.Research.MetaLabel.MinEdgeOverCostBPS)
 	fmt.Printf("market=%s symbols=%s strategies=%s auto_trade=%v review_at=%s tz=%s\n",
 		a.cfg.Market.ID, strings.Join(a.cfg.Symbols, ","), a.strategyNames(),
 		a.cfg.Daemon.AutoTradeEnabled(), a.cfg.Daemon.ReviewAt, a.cfg.Timezone.DayCut)
@@ -1041,6 +1045,7 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 					if !b.acceptsSymbol(m.Symbol) {
 						continue
 					}
+					b.activity.marks.Add(1)
 					sigs, err := b.strat.OnMark(ctx, m)
 					a.applySignals(ctx, b, sigs, err)
 				}
@@ -1071,6 +1076,7 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 					if !b.acceptsSymbol(k.Symbol) {
 						continue
 					}
+					b.activity.bars.Add(1)
 					sigs, err := b.strat.OnKline(ctx, k)
 					a.applySignals(ctx, b, sigs, err)
 				}
@@ -1101,6 +1107,7 @@ func (a *App) consumeTicks(ctx context.Context, ticks <-chan exchange.Tick) {
 					if !b.acceptsSymbol(t.Symbol) {
 						continue
 					}
+					b.activity.ticks.Add(1)
 					sigs, err := b.strat.OnTick(ctx, t)
 					a.applySignals(ctx, b, sigs, err)
 				}
@@ -1133,18 +1140,21 @@ func (a *App) persistLoop(ctx context.Context, every time.Duration) {
 
 func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal, err error) {
 	if err != nil {
+		b.activity.errors.Add(1)
 		a.log.Warn("strategy error", "strategy", b.id, "err", err)
 		return
 	}
 	for _, sig := range sigs {
 		// Mandatory force exits (e.g. overnight_fade Sunday) always run even if steering disabled.
 		if !sig.ForceClose && !a.strategyEnabled(b.id) {
+			b.activity.note(sig, "disabled")
 			continue
 		}
 		sig = a.maybeInvertSignal(b, sig)
-		if !sig.ReduceOnly && !a.opts.SmokeAutoTrade {
+		if !sig.ReduceOnly {
 			a.trackSignal(b, sig)
 			if observeOnly(b, sig.Symbol) {
+				b.activity.note(sig, "observe_only")
 				a.log.Info("observe only", "strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "reason", sig.Reason)
 				continue
 			}
@@ -1154,12 +1164,15 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		}
 		if !sig.ReduceOnly {
 			if a.skipOpenAgainstSteerBias(b.id, sig) {
+				b.activity.note(sig, "against_bias")
 				continue
 			}
 			if a.skipOpenOneSymbol(b, sig) {
+				b.activity.note(sig, "one_symbol_open")
 				continue
 			}
 			if ok, reg := a.regimeAllowsOpen(b.id, false, sig.Symbol); !ok {
+				b.activity.note(sig, "regime")
 				path := "crypto"
 				if isUSIndexTradeSymbol(sig.Symbol) {
 					path = "gex_us"
@@ -1170,12 +1183,14 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 				continue
 			}
 			if skip, why := a.researchOpenGate(b, sig); skip {
+				b.activity.note(sig, why)
 				a.log.Info("skip open: research gate",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
 					"detail", why, "reason", sig.Reason)
 				continue
 			}
 			if a.dailyLossPaused(b) {
+				b.activity.note(sig, "daily_loss")
 				a.log.Info("skip open: max daily loss pause",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side,
 					"day_realized", b.dayPnL().StringFixed(4),
@@ -1183,6 +1198,7 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 				continue
 			}
 			if skip, why := a.fundingBlocksOpen(sig); skip {
+				b.activity.note(sig, "funding")
 				a.log.Info("skip open: funding filter",
 					"strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "detail", why)
 				continue
@@ -1190,17 +1206,20 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		}
 		sized, skip := a.sizeOpenForMinMove(b, sig)
 		if skip {
+			b.activity.note(sig, "sizing")
 			continue
 		}
 		sig = sized
 		if !sig.ReduceOnly && a.cfg.Execution.DirectionGate.DirectionGateEnabled() && !a.opts.SmokeAutoTrade {
 			dec := a.evaluateDirectionGate(b, sig)
 			if dec.Reject {
+				b.activity.note(sig, "direction")
 				a.logDirectionGateDecision(b, sig, dec)
 				continue
 			}
 		}
 		if err := a.executeSignal(ctx, b, sig); err != nil {
+			b.activity.note(sig, "execution_error")
 			a.log.Warn("signal rejected", "strategy", b.id, "reason", sig.Reason, "err", err)
 			a.noteOpenBlock(err)
 		} else if !sig.ReduceOnly {
@@ -1490,12 +1509,17 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 	defer a.tradeMu.Unlock()
 
 	sym := sig.Symbol
+	if !sig.ReduceOnly && observeOnly(b, sym) {
+		b.activity.note(sig, "observe_only")
+		return nil
+	}
 	wantLong := sig.Side == exchange.SideBuy
 	pos, hasPos := b.engine.Account().Position(sym)
 
 	if hasPos {
 		isLong := pos.Side == paper.PosLong
 		if (wantLong && isLong) || (!wantLong && !isLong) {
+			b.activity.note(sig, "already_held")
 			a.log.Info("signal ignored (already in direction)",
 				"strategy", b.id, "symbol", sym, "side", sig.Side, "reason", sig.Reason)
 			return nil
@@ -1520,6 +1544,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		if err != nil {
 			var hold *paper.SkipMinHoldError
 			if errors.As(err, &hold) {
+				b.activity.note(sig, "min_hold")
 				a.log.Info("hold (skip flip before min hold)",
 					"strategy", b.id, "symbol", sym,
 					"held_sec", hold.Held.Seconds(),
@@ -1529,6 +1554,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 			}
 			var skip *paper.SkipCloseError
 			if errors.As(err, &skip) {
+				b.activity.note(sig, "min_close")
 				// Hold; do not open the flip while abs realized is below the floor.
 				// ForceClose should already bypass min_close; log if it somehow still trips.
 				a.log.Info("hold (skip flip close below min abs PnL)",
@@ -1552,6 +1578,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 
 	if !a.opts.SmokeAutoTrade {
 		if why := a.openRiskBlock(b, sig); why != "" {
+			b.activity.note(sig, why)
 			a.log.Info("skip open: risk", "strategy", b.id, "symbol", sym, "reason", why)
 			return nil
 		}
@@ -1610,6 +1637,7 @@ func (a *App) executeSignal(ctx context.Context, b *book, sig strategy.Signal) e
 		return err
 	}
 	a.orderCount.Add(1)
+	b.activity.note(sig, "opened")
 	a.logTrade(b.id, ack, sig.Reason)
 	if fee, err := decimal.NewFromString(ack.Fee); err == nil {
 		a.noteDayRealized(b, fee.Neg())
@@ -1645,6 +1673,9 @@ func (a *App) notifyLossIfAny(b *book, sym exchange.Symbol, ack exchange.OrderAc
 			pnl = pnl.Sub(fee)
 			delete(b.entryFees, sym)
 		}
+	}
+	if b.streak.record(a.cfg.Risk, sym, ack.Message, pnl, a.nowLocal()) {
+		a.log.Warn("loss streak pause", "strategy", b.id, "until", b.streak.until, "limit", a.cfg.Risk.MaxConsecutiveLosses)
 	}
 	a.noteStrategyScore(b.id, pnl)
 	if !pnl.IsNegative() {
@@ -2154,7 +2185,8 @@ func (a *App) printStrategyScores(contextLabel string) {
 	fmt.Printf("strategy_scores context=%s %s\n", contextLabel, joined)
 }
 
-// runSmokeAutoTrade waits for a live mark, then forces one paper open per strategy book.
+// runSmokeAutoTrade exercises one paper round trip per tradable book and
+// checks the no-order path for books with only observation symbols.
 func (a *App) runSmokeAutoTrade(ctx context.Context, symbols []exchange.Symbol) error {
 	if a.execMode != broker.ModePaper {
 		return fmt.Errorf("smoke requires PAPER mode")
@@ -2165,12 +2197,20 @@ func (a *App) runSmokeAutoTrade(ctx context.Context, symbols []exchange.Symbol) 
 	defer tick.Stop()
 	for _, b := range a.books {
 		// A Gate-only book cannot smoke-test a Binance-only crypto pair.
-		var sym exchange.Symbol
+		var sym, shadow exchange.Symbol
 		for _, s := range symbols {
-			if b.acceptsSymbol(s) && !observeOnly(b, s) && len(broker.ResolveTargets(strings.Split(a.execVenue, ","), b.cfg.VenueAllowlist(), s)) > 0 {
-				sym = s
-				break
+			if !b.acceptsSymbol(s) || len(broker.ResolveTargets(strings.Split(a.execVenue, ","), b.cfg.VenueAllowlist(), s)) == 0 {
+				continue
 			}
+			if observeOnly(b, s) {
+				shadow = s
+				continue
+			}
+			sym = s
+			break
+		}
+		if sym == "" {
+			sym = shadow
 		}
 		if sym == "" {
 			return fmt.Errorf("smoke %s: no eligible symbol", b.id)
@@ -2187,6 +2227,23 @@ func (a *App) runSmokeAutoTrade(ctx context.Context, symbols []exchange.Symbol) 
 			}
 		}
 		before := a.orderCount.Load()
+		if observeOnly(b, sym) {
+			a.applySignals(ctx, b, []strategy.Signal{{Symbol: sym, Side: exchange.SideBuy, Qty: "0.001", Reason: "smoke observe only"}}, nil)
+			a.observations.Lock()
+			observed := false
+			for _, item := range a.observations.pending {
+				if item.strategy == b.id && item.symbol == sym {
+					observed = true
+					break
+				}
+			}
+			a.observations.Unlock()
+			if !observed || a.orderCount.Load() != before {
+				return fmt.Errorf("smoke %s: expected observation without orders", b.id)
+			}
+			a.log.Info("smoke observation verified", "strategy", b.id, "symbol", sym)
+			continue
+		}
 		if err := a.smokeBook(ctx, b, sym, markPrice); err != nil {
 			return fmt.Errorf("smoke %s: %w", b.id, err)
 		}

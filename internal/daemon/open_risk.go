@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"ai-trade/internal/config"
 	"ai-trade/internal/exchange"
 	"ai-trade/internal/paper"
 	"ai-trade/internal/risk"
@@ -13,6 +14,48 @@ import (
 
 	"github.com/shopspring/decimal"
 )
+
+// lossWindow counts completed positions across symbols. Reductions are part of
+// the same trade, with all entry fees charged once on its final close.
+type lossWindow struct {
+	losses  []time.Time
+	until   time.Time
+	partial map[exchange.Symbol]decimal.Decimal
+}
+
+func (w *lossWindow) record(cfg config.RiskConfig, sym exchange.Symbol, action string, pnl decimal.Decimal, at time.Time) bool {
+	if cfg.MaxConsecutiveLosses <= 0 || cfg.LossPauseHours <= 0 {
+		return false
+	}
+	if action == "reduce" {
+		if w.partial == nil {
+			w.partial = make(map[exchange.Symbol]decimal.Decimal)
+		}
+		w.partial[sym] = w.partial[sym].Add(pnl)
+		return false
+	}
+	if action != "close" {
+		return false
+	}
+	pnl = pnl.Add(w.partial[sym])
+	delete(w.partial, sym)
+	if !pnl.IsNegative() {
+		w.losses = nil
+		return false
+	}
+	span := time.Duration(cfg.LossPauseHours) * time.Hour
+	cutoff := at.Add(-span)
+	for len(w.losses) > 0 && !w.losses[0].After(cutoff) {
+		w.losses = w.losses[1:]
+	}
+	w.losses = append(w.losses, at)
+	if len(w.losses) < cfg.MaxConsecutiveLosses {
+		return false
+	}
+	w.losses = w.losses[1:]
+	w.until = at.Add(span)
+	return true
+}
 
 func observeOnly(b *book, sym exchange.Symbol) bool {
 	for _, s := range b.cfg.ObserveOnlySymbols {
@@ -60,6 +103,9 @@ func (a *App) openRiskBlock(b *book, sig strategy.Signal) string {
 	if observeOnly(b, sig.Symbol) {
 		return "observe_only"
 	}
+	if a.nowLocal().Before(b.streak.until) {
+		return "loss_streak_until=" + b.streak.until.Format(time.RFC3339)
+	}
 	if a.dailyLossPaused(b) {
 		return "daily_loss"
 	}
@@ -105,8 +151,15 @@ func (a *App) openRiskBlock(b *book, sig strategy.Signal) string {
 // Reapply each balance change in order so reaching today's floor stays latched,
 // including across process restarts and paper resets on the same day.
 func (a *App) restoreDay(root string) error {
-	start, end := summary.DayWindow(a.nowLocal(), a.loc)
-	fills, err := paper.LoadFillsForWindow(root, start, end)
+	now := a.nowLocal()
+	start, end := summary.DayWindow(now, a.loc)
+	// A still-active pause may have been triggered one full window ago,
+	// by losses up to another window earlier, including an archived segment.
+	from := now.Add(-2 * time.Duration(a.cfg.Risk.LossPauseHours) * time.Hour)
+	if start.Before(from) {
+		from = start
+	}
+	fills, err := paper.LoadFillsForWindow(root, from, end)
 	if err != nil {
 		return fmt.Errorf("restore daily risk: %w", err)
 	}
@@ -114,10 +167,11 @@ func (a *App) restoreDay(root string) error {
 	for _, b := range a.books {
 		books[b.id] = b
 		b.entryFees = make(map[exchange.Symbol]decimal.Decimal)
+		b.streak = lossWindow{}
 	}
 	for _, f := range fills {
 		b := books[f.StrategyID]
-		if b == nil || !f.Time.Before(end) {
+		if b == nil || f.Time.After(now) {
 			continue
 		}
 		var delta decimal.Decimal
@@ -138,14 +192,22 @@ func (a *App) restoreDay(root string) error {
 				return fmt.Errorf("bad realized pnl on %s: %w", f.ID, err)
 			}
 			delta = realized
+			net := realized
 			if f.Action == "close" {
+				net = net.Sub(b.entryFees[f.Symbol])
 				delete(b.entryFees, f.Symbol)
 			}
+			b.streak.record(a.cfg.Risk, f.Symbol, f.Action, net, f.Time)
 		default:
 			continue
 		}
 		if !f.Time.Before(start) {
 			a.noteDayRealized(b, delta)
+		}
+	}
+	for _, b := range a.books {
+		if now.Before(b.streak.until) {
+			a.log.Info("loss streak pause restored", "strategy", b.id, "until", b.streak.until)
 		}
 	}
 	return nil

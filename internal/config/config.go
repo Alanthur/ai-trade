@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -10,7 +11,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.37.0-paper-risk"
+const Version = "0.38.0-paper-streak"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
@@ -875,6 +876,8 @@ func intPtr(v int) *int             { return &v }
 func boolPtr(v bool) *bool          { return &v }
 
 type RiskConfig struct {
+	MaxConsecutiveLosses  int     `yaml:"max_consecutive_losses"`
+	LossPauseHours        int     `yaml:"loss_pause_hours"`
 	MaxBookDrawdownPct    float64 `yaml:"max_book_drawdown_pct"`
 	MaxSymbolNotionalUSDT float64 `yaml:"max_symbol_notional_usdt"`
 	MaxMarkAgeSec         int     `yaml:"max_mark_age_sec"`
@@ -1004,6 +1007,7 @@ func (s SignalsConfig) SignalsEnabled() bool {
 
 // StrategyConfig selects and parameterizes one replaceable short-horizon strategy.
 type StrategyConfig struct {
+	MinEdgeOverCostBPS *float64 `yaml:"min_edge_over_cost_bps"`
 	ObserveOnlySymbols []string `yaml:"observe_only_symbols"`
 	MirrorExits        *bool    `yaml:"mirror_exits"`
 	ConfirmBreakout    bool     `yaml:"confirm_breakout"`
@@ -1640,6 +1644,15 @@ func Load(path string) (Root, error) {
 	}
 	cfg = mergeRoot(Default(), loaded)
 	applyDefaults(&cfg)
+	n, hours := cfg.Risk.MaxConsecutiveLosses, cfg.Risk.LossPauseHours
+	if n < 0 || hours < 0 || (n == 0) != (hours == 0) || hours > int(math.MaxInt64/(2*time.Hour)) {
+		return cfg, fmt.Errorf("risk: set max_consecutive_losses and loss_pause_hours to positive values together, or both zero")
+	}
+	for _, s := range append([]StrategyConfig{cfg.Strategy}, cfg.Strategies...) {
+		if edge := s.MinEdgeOverCostBPS; edge != nil && (*edge < 0 || math.IsNaN(*edge) || math.IsInf(*edge, 0)) {
+			return cfg, fmt.Errorf("strategy %s: invalid min_edge_over_cost_bps", s.Name)
+		}
+	}
 	return cfg, nil
 }
 
@@ -1738,6 +1751,8 @@ func mergeRoot(base, overlay Root) Root {
 	if overlay.Paper.AutoResetConsecutiveRejects != 0 {
 		out.Paper.AutoResetConsecutiveRejects = overlay.Paper.AutoResetConsecutiveRejects
 	}
+	out.Risk.MaxConsecutiveLosses = overlay.Risk.MaxConsecutiveLosses
+	out.Risk.LossPauseHours = overlay.Risk.LossPauseHours
 	out.Risk.MaxBookDrawdownPct = overlay.Risk.MaxBookDrawdownPct
 	out.Risk.MaxSymbolNotionalUSDT = overlay.Risk.MaxSymbolNotionalUSDT
 	out.Risk.MaxMarkAgeSec = overlay.Risk.MaxMarkAgeSec

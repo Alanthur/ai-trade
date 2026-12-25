@@ -22,6 +22,7 @@ type EvidenceKnobs struct {
 
 // EvidenceStrategyToggle is one strategy's enable/invert fingerprint entry.
 type EvidenceStrategyToggle struct {
+	MinEdgeOverCostBPS *float64 `json:"min_edge_over_cost_bps,omitempty"`
 	ObserveOnlySymbols []string `json:"observe_only_symbols,omitempty"`
 	ConfirmBreakout    bool     `json:"confirm_breakout"`
 	MirrorExits        bool     `json:"mirror_exits"`
@@ -121,6 +122,7 @@ func BuildEvidenceKnobs(root Root) EvidenceKnobs {
 				MirrorExits:        c.MirrorExitsEnabled(root.Execution),
 				ConfirmBreakout:    c.ConfirmBreakout,
 				ObserveOnlySymbols: c.ObserveOnlySymbols,
+				MinEdgeOverCostBPS: c.MinEdgeOverCostBPS,
 				MaxNotional:        c.MaxNotionalUSDT,
 			})
 		}
@@ -137,6 +139,7 @@ func BuildEvidenceKnobs(root Root) EvidenceKnobs {
 			MirrorExits:        c.MirrorExitsEnabled(root.Execution),
 			ConfirmBreakout:    c.ConfirmBreakout,
 			ObserveOnlySymbols: c.ObserveOnlySymbols,
+			MinEdgeOverCostBPS: c.MinEdgeOverCostBPS,
 			MaxNotional:        c.MaxNotionalUSDT,
 		})
 	}
