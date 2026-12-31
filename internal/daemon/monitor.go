@@ -50,7 +50,11 @@ func (a *App) logActivity(elapsed time.Duration) {
 		for _, n := range outcomes {
 			total += n
 		}
-		a.log.Info("strategy activity", "strategy", b.id, "elapsed", elapsed,
+		label := "strategy activity"
+		if a.trial != nil {
+			label = "trial activity"
+		}
+		a.log.Info(label, "strategy", b.id, "elapsed", elapsed,
 			"marks", s.marks.Swap(0), "closed_bars", s.bars.Swap(0), "ticks", s.ticks.Swap(0),
 			"errors", s.errors.Swap(0), "entry_signals", total, "opened", outcomes["opened"], "outcomes", outcomes)
 	}
@@ -135,6 +139,9 @@ func (a *App) monitorLoop(ctx context.Context) {
 			if now.Sub(last) < time.Minute {
 				continue
 			}
+			if a.trials != nil {
+				a.trials.checkpoint(now, false)
+			}
 			var stale []string
 			for _, s := range a.cfg.Symbols {
 				if _, ok := a.freshMark(exchange.Symbol(s), now); !ok {
@@ -148,6 +155,11 @@ func (a *App) monitorLoop(ctx context.Context) {
 			}
 			if now.Sub(activityAt) >= activityInterval {
 				a.logActivity(now.Sub(activityAt))
+				if a.trials != nil {
+					for _, arm := range a.trials.arms {
+						arm.app.logActivity(now.Sub(activityAt))
+					}
+				}
 				activityAt, activityInterval = now, 15*time.Minute
 			}
 			last = now

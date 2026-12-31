@@ -106,6 +106,8 @@ func (b *book) acceptsSymbol(sym exchange.Symbol) bool {
 
 // App is the single in-process runtime: market feed + strategies + paper + review scheduler.
 type App struct {
+	trials  *trialSet   // on the parent only
+	trial   *superTrial // on an isolated paper runtime only
 	opts    Options
 	log     *slog.Logger
 	cfg     config.Root
@@ -471,6 +473,9 @@ func New(opts Options) (*App, error) {
 	app.initCharts()
 	app.initUSEquityLead()
 	app.initRegime()
+	if err := app.initTrials(paperRoot); err != nil {
+		return nil, err
+	}
 	return app, nil
 }
 
@@ -996,6 +1001,9 @@ func (a *App) gracefulShutdown(wg *sync.WaitGroup, reason error) {
 	}
 
 	if waitGroupOrTimeout(wg, ShutdownTimeout) {
+		if a.trials != nil {
+			a.trials.checkpoint(a.nowLocal(), true)
+		}
 		a.log.Info("shutdown: resources released",
 			"marks", a.markCount.Load(),
 			"klines", a.klineCount.Load(),
@@ -1020,7 +1028,9 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 			if !ok {
 				return
 			}
-			if d, err := decimal.NewFromString(m.Price); err == nil && d.IsPositive() {
+			d, err := decimal.NewFromString(m.Price)
+			valid := err == nil && d.IsPositive()
+			if valid {
 				a.tradeMu.Lock()
 				a.cache.UpdateMark(m)
 				for _, b := range a.books {
@@ -1048,6 +1058,9 @@ func (a *App) consumeMarks(ctx context.Context, marks <-chan exchange.MarkPrice)
 					b.activity.marks.Add(1)
 					sigs, err := b.strat.OnMark(ctx, m)
 					a.applySignals(ctx, b, sigs, err)
+				}
+				if a.trials != nil && valid {
+					a.trials.mark(ctx, m, d)
 				}
 			}
 		}
@@ -1079,6 +1092,9 @@ func (a *App) consumeKlines(ctx context.Context, klines <-chan exchange.Kline) {
 					b.activity.bars.Add(1)
 					sigs, err := b.strat.OnKline(ctx, k)
 					a.applySignals(ctx, b, sigs, err)
+				}
+				if a.trials != nil {
+					a.trials.kline(ctx, a, k)
 				}
 			}
 		}
@@ -1152,7 +1168,9 @@ func (a *App) applySignals(ctx context.Context, b *book, sigs []strategy.Signal,
 		}
 		sig = a.maybeInvertSignal(b, sig)
 		if !sig.ReduceOnly {
-			a.trackSignal(b, sig)
+			if a.trial == nil {
+				a.trackSignal(b, sig)
+			}
 			if observeOnly(b, sig.Symbol) {
 				b.activity.note(sig, "observe_only")
 				a.log.Info("observe only", "strategy", b.id, "symbol", sig.Symbol, "side", sig.Side, "reason", sig.Reason)
@@ -1242,7 +1260,8 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 	if b != nil {
 		thresh = b.cfg.OpenMoveFloor(a.cfg.Paper)
 	}
-	if thresh <= 0 && b.cfg.MaxNotionalFloor(a.cfg.Paper) <= 0 && sig.RiskScale == 0 {
+	fixedRisk := a.trial != nil && a.trial.budget > 0
+	if !fixedRisk && thresh <= 0 && b.cfg.MaxNotionalFloor(a.cfg.Paper) <= 0 && sig.RiskScale == 0 {
 		return sig, false
 	}
 
@@ -1261,6 +1280,9 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 
 	frac, fracOK := strategy.ResolveMoveFrac(sig, a.minEdgeBPS)
 	if !fracOK {
+		if fixedRisk && thresh > 0 {
+			return sig, true
+		}
 		thresh = 0
 		frac = 0
 	}
@@ -1291,12 +1313,19 @@ func (a *App) sizeOpenForMinMove(b *book, sig strategy.Signal) (strategy.Signal,
 		volMult = m
 		maxNotional *= volMult
 	}
-	plan := paper.PlanOpenForMinMove(
-		qtyDefault, markDec, avail,
-		decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
-		b.engine.Fees(), lev, maxLev,
-		decimal.NewFromFloat(maxNotional),
-	)
+	var plan paper.OpenSizePlan
+	if fixedRisk {
+		plan = paper.PlanFixedRisk(markDec, avail, decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
+			decimal.NewFromFloat(maxNotional), decimal.NewFromFloat(a.trial.budget), decimal.NewFromFloat(b.stopLossBPS),
+			b.engine.Fees(), sig.Side == exchange.SideBuy, lev)
+	} else {
+		plan = paper.PlanOpenForMinMove(
+			qtyDefault, markDec, avail,
+			decimal.NewFromFloat(thresh), decimal.NewFromFloat(frac),
+			b.engine.Fees(), lev, maxLev,
+			decimal.NewFromFloat(maxNotional),
+		)
+	}
 
 	if !plan.Skip && sig.RiskScale > 0 && sig.RiskScale < 1 {
 		plan.ApplyDiscount(decimal.NewFromFloat(sig.RiskScale))
@@ -1797,6 +1826,7 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		}
 		unreal := b.engine.Fees().ProjectedNet(pos, pos.Qty)
 		pnlBPS := paper.PnLBPS(pos.EntryPrice, pos.Qty, unreal)
+		protected := a.trial != nil && a.trial.protect(pos, pnlBPS)
 		wantClose := false
 		reason := ""
 		switch {
@@ -1812,6 +1842,9 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		case slAbs > 0 && unreal.IsNegative() && unreal.Abs().GreaterThanOrEqual(decimal.NewFromFloat(slAbs)):
 			wantClose = true
 			reason = fmt.Sprintf("stop_loss_abs projected_net=%s abs>=%.2f", unreal.StringFixed(4), slAbs)
+		case protected:
+			wantClose = true
+			reason = "profit_protection projected_net_bps=" + pnlBPS.StringFixed(2)
 		}
 		if !wantClose {
 			continue
@@ -1820,7 +1853,7 @@ func (a *App) maybeManageExits(ctx context.Context, sym exchange.Symbol) {
 		if opened.IsZero() {
 			opened = pos.UpdatedAt
 		}
-		if now.Sub(opened) < a.minHold && !(a.cfg.Risk.StopBypassMinHold && unreal.IsNegative()) {
+		if now.Sub(opened) < a.minHold && !(a.cfg.Risk.StopBypassMinHold && (unreal.IsNegative() || protected)) {
 			continue
 		}
 		closeSide := exchange.SideSell
@@ -2010,6 +2043,10 @@ func (a *App) fundingBlocksOpen(sig strategy.Signal) (bool, string) {
 // logTrade prints a dedicated colored TRADE line (A-share PnL colors) plus a slog breadcrumb,
 // and enqueues an optional Telegram summary (non-blocking; no-op when TG disabled).
 func (a *App) logTrade(strategyID string, ack exchange.OrderAck, reason string) {
+	if a.trial != nil {
+		a.trial.filled(ack, reason)
+		return
+	}
 	console.PrintAck(strategyID, ack, os.Stderr)
 	a.log.Info("paper fill",
 		"strategy", strategyID,
@@ -2126,6 +2163,9 @@ func (a *App) reviewGEXSummary() *review.GEXSummary {
 func (a *App) generateReview(ctx context.Context, day time.Time) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if a.trials != nil {
+		a.trials.daily(day)
 	}
 	outDir := resolvePath(a.cfg.Daemon.ReviewsDir)
 	notes := a.opts.StrategyNotes

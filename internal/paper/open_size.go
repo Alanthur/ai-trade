@@ -25,6 +25,31 @@ type OpenSizePlan struct {
 	Reason     string
 }
 
+// PlanFixedRisk sizes from the stop first. The stop is already a NET loss in
+// entry bps, so only the entry fill price is needed here, not a second fee buffer.
+// A jump through the stop can still lose more than the budget.
+func PlanFixedRisk(mark, avail, minMove, frac, capUSDT, budget, stopBPS decimal.Decimal, fees FeeConfig, buy bool, lev int) OpenSizePlan {
+	p := OpenSizePlan{Avail: avail, Leverage: lev, MoveFrac: frac, Threshold: minMove}
+	entry := fees.ApplySlippage(mark, buy)
+	if !entry.IsPositive() || !mark.IsPositive() || !budget.IsPositive() || !stopBPS.IsPositive() || lev <= 0 {
+		p.Skip, p.Reason = true, "invalid risk sizing inputs"
+		return p
+	}
+	p.QtyDefault, _ = budget.Mul(decimal.NewFromInt(10000)).QuoRem(entry.Mul(stopBPS), 14)
+	p.MaxQty = MaxAffordableQty(mark, avail, fees.TakerRate, fees.SlippageBPS, lev)
+	if capUSDT.IsPositive() {
+		limit, _ := capUSDT.QuoRem(decimal.Max(mark, entry), 14)
+		p.MaxQty = decimal.Min(p.MaxQty, limit)
+	}
+	p.QtyCapped = decimal.Min(p.MaxQty, p.QtyDefault)
+	p.MoveAtQty = moveUSDTDec(frac, mark, p.QtyCapped)
+	p.MarginUsed = estimateMargin(mark, p.QtyCapped, fees, lev)
+	if !p.QtyCapped.IsPositive() || p.MoveAtQty.LessThan(minMove) {
+		p.Skip, p.Reason = true, "insufficient margin or move at fixed risk"
+	}
+	return p
+}
+
 // ApplyDiscount cannot re-expand an order to meet the economic floor.
 func (p *OpenSizePlan) ApplyDiscount(factor decimal.Decimal) {
 	if !factor.IsPositive() || factor.GreaterThan(decimal.NewFromInt(1)) {

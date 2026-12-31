@@ -179,6 +179,15 @@ execution:
       rsi_reversion: 0.80
       tick_momentum: 0.75
 
+# Five isolated paper books. Never routed to live venues or pooled with production books.
+supertrend_trials:
+  enabled: true
+  risk_usdt: 4              # C/E, per trade at the net stop before gaps
+  trail_atr: 1.5            # D/E, after +80 net bps
+  confirmation: {bars: 2, volume_ratio: 0.8, breakout_bps: 1}  # B
+  btc: {atr_period: 12, multiplier: 3.2, bars: 2, volume_ratio: 0.8, breakout_bps: 1}
+  eth: {atr_period: 10, multiplier: 3.5, bars: 1, volume_ratio: 1.0, breakout_bps: 2}
+
 paper:
   # Each enabled strategy gets its own paper book with this initial equity
   initial_equity_usdt: 500

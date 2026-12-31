@@ -11,12 +11,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const Version = "0.38.0-paper-streak"
+const Version = "0.39.0-paper-experiments"
 
 // Root is the application configuration loaded from YAML.
 type Root struct {
-	Market  MarketConfig `yaml:"market"`
-	Symbols []string     `yaml:"symbols"`
+	SuperTrendTrials SuperTrendTrials `yaml:"supertrend_trials"`
+	Market           MarketConfig     `yaml:"market"`
+	Symbols          []string         `yaml:"symbols"`
 	// SymbolSets names reusable tradeable lists (crypto, us_index). Strategies may
 	// reference them via symbol_set. Expanded into Symbols for market-data subscribe.
 	SymbolSets map[string][]string `yaml:"symbol_sets"`
@@ -1644,6 +1645,9 @@ func Load(path string) (Root, error) {
 	}
 	cfg = mergeRoot(Default(), loaded)
 	applyDefaults(&cfg)
+	if err := cfg.SuperTrendTrials.Validate(); err != nil {
+		return cfg, err
+	}
 	n, hours := cfg.Risk.MaxConsecutiveLosses, cfg.Risk.LossPauseHours
 	if n < 0 || hours < 0 || (n == 0) != (hours == 0) || hours > int(math.MaxInt64/(2*time.Hour)) {
 		return cfg, fmt.Errorf("risk: set max_consecutive_losses and loss_pause_hours to positive values together, or both zero")
@@ -1673,6 +1677,7 @@ func LoadOrDefault(path string) Root {
 
 func mergeRoot(base, overlay Root) Root {
 	out := base
+	out.SuperTrendTrials = overlay.SuperTrendTrials
 	if overlay.Market.ID != "" {
 		out.Market = overlay.Market
 	}

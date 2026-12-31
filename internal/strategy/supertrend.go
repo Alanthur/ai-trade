@@ -74,6 +74,16 @@ func NewSuperTrend(cfg SuperTrendConfig) *SuperTrend {
 
 func (s *SuperTrend) Name() string { return "supertrend" }
 
+// ClosedTrend includes bars seen during cooldown. The last emitted direction
+// alone cannot detect a reversal while a delayed entry is waiting.
+func (s *SuperTrend) ClosedTrend(sym exchange.Symbol) (line float64, direction int, atr float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, l, c := s.highs[sym], s.lows[sym], s.closes[sym]
+	line, direction = supertrendLast(h, l, c, s.cfg.ATRPeriod, s.cfg.Multiplier)
+	return line, direction, atrWilderLast(h, l, c, s.cfg.ATRPeriod)
+}
+
 func (s *SuperTrend) NotifyLoss(symbol exchange.Symbol, at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -61,6 +61,7 @@ type Engine struct {
 	takeProfitAbs     decimal.Decimal // optional abs USDT TP bypass (0 = off)
 	minHold           time.Duration
 	stopBypassMinHold bool
+	profitFloor       func(Position) (decimal.Decimal, bool)
 	minOpen           decimal.Decimal // optional soft size-up target (0 = off; prefer min_open_move_usdt)
 	minEdgeBPS        decimal.Decimal // assumed edge (bps) for soft size-up / poly_news proxy
 	log               *slog.Logger
@@ -70,6 +71,9 @@ type Engine struct {
 
 // EngineConfig wires the paper engine.
 type EngineConfig struct {
+	// ProfitFloor returns a ratcheted net stop in bps for this exact position.
+	// Called under the engine lock. It must not call back into the engine.
+	ProfitFloor       func(Position) (decimal.Decimal, bool)
 	StopBypassMinHold bool
 	InitialEquity     decimal.Decimal
 	Fees              FeeConfig
@@ -136,6 +140,7 @@ func NewEngine(cfg EngineConfig) *Engine {
 		takeProfitAbs:     cfg.TakeProfitAbsPnLUSDT,
 		minHold:           cfg.MinHold,
 		stopBypassMinHold: cfg.StopBypassMinHold,
+		profitFloor:       cfg.ProfitFloor,
 		minOpen:           cfg.MinOpenTargetPnLUSDT,
 		minEdgeBPS:        cfg.MinEdgeBPS,
 		log:               log,
@@ -375,6 +380,11 @@ func (e *Engine) reduceLocked(req exchange.OrderRequest, qty, mark decimal.Decim
 	pnlBPS := PnLBPS(pos.EntryPrice, qty, net)
 	stop := net.IsNegative() && ((e.stopLossBPS.IsPositive() && pnlBPS.Abs().GreaterThanOrEqual(e.stopLossBPS)) ||
 		(e.stopLoss.IsPositive() && net.Abs().GreaterThanOrEqual(e.stopLoss)))
+	if e.profitFloor != nil {
+		if floor, active := e.profitFloor(*pos); active && pnlBPS.LessThanOrEqual(floor) {
+			stop = true
+		}
+	}
 	if e.minHold > 0 && !(stop && e.stopBypassMinHold) {
 		opened := pos.OpenedAt
 		if opened.IsZero() {
